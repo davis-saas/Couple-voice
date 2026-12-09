@@ -157,6 +157,7 @@ I would not plan this in detail until level 2 has been tried on your setup.
 | Noise suppression, light | `nnnoiseless` | Pure-Rust port of RNNoise |
 | Noise suppression, stronger | DeepFilterNet | MIT or Apache licence, runs in real time on a laptop CPU, at least 20 ms latency |
 | Echo-canceller maths for level 3 | `aec3` | Pure-Rust port of the WebRTC echo canceller |
+| Sample-rate conversion | `rubato` | Needed when the mic and the virtual cable run at different rates |
 
 A C#/.NET app would be quicker to prototype on Windows, but heavier to ship. I would only go that way if you have someone who prefers C#.
 
@@ -180,9 +181,34 @@ A C#/.NET app would be quicker to prototype on Windows, but heavier to ship. I w
 
 **Listening to what Discord plays (the call check).** Windows can capture the audio of one app only. Microsoft documents this from build 20348, so it works on both your Windows 11 PCs. Windows 10 users of the open-source release would get a fallback: the app captures all PC sound and asks them to pause the game during the check.
 
+## Existing open-source projects to build on
+
+There is no project worth forking as the base, but several are worth borrowing from. None of them links two PCs, measures bleed, or gives advice, which are the parts that make this tool what it is.
+
+| Project | What it is | What to take | Why not fork it |
+|---|---|---|---|
+| [noisegate](https://github.com/yashsomalkar/noisegate) | Windows tray app in Rust: mic, RNNoise, out to VB-CABLE. MIT or Apache. | The Windows audio engine pattern. It is the closest match to our level 2 chain. | Its own README calls it a pre-alpha scaffold, tested on nothing yet. 15 commits. |
+| [AudioManager](https://github.com/Sdomit/AudioManager) | Windows mixer in Tauri 2 and Rust with a gate, compressor, EQ and limiter per bus, out to VB-CABLE. | Gate, compressor and limiter code, and the Tauri-to-audio wiring. It is the closest match to our stack. | Much wider scope (a four-bus mixer), no noise suppression, and the licence is unclear: the file says Apache 2.0, the README badge says "Not yet granted". |
+| [crispy](https://github.com/sleep3r/crispy) | Tauri 2 app with RNNoise, plus recording and transcription. MIT. | How it wires Tauri, `cpal`, `rubato` and `nnnoiseless` together. | Documented for macOS only, and most of it is recording and transcription. |
+| [Vox](https://github.com/samsam07/Vox) | Two-peer voice over home-network UDP in Rust. MIT. | The network link, for sending audio during calibration. | Command line only, a beta, and you type the other PC's address by hand. |
+| [sonero](https://github.com/Tatsu21/sonero) | Open-source Sonar alternative with a full mic chain. MIT. | The order of the mic chain, as a reference. | Linux first, written in C++ and Qt. Its Windows build has no noise suppression. |
+
+Looked at and ruled out:
+
+- **Magic Mic** is Linux only and has no licence, so its code cannot be reused.
+- **noise-suppression-for-voice** and **Equalizer APO** are mature, but both are GPL. Using their code would force this project to be GPL too. We do not need either, since `nnnoiseless` covers noise suppression.
+
+What this means:
+
+- **Start a fresh small project and borrow.** Copy patterns and small pieces from the MIT and Apache projects, with credit in the README.
+- **Read before borrowing.** These are small hobby projects with few users. I read their READMEs, not their code.
+- **The couples part is ours to write.** I found no open-source gain-sharing mixer and no live bleed remover. That part is small: the level reports and the gate logic.
+- **Phase 3 gets smaller.** The riskiest plumbing (mic in, noise suppression, out to VB-CABLE) has working examples to follow.
+- **One licence question to settle.** The noisegate README says the DeepFilterNet3 model weights are for research and non-commercial use, while DeepFilterNet's own repo says MIT or Apache. RNNoise is the default until that is checked.
+
 ## Publishing as open source
 
-- **Licence: MIT.** It is the simplest, and it fits the libraries above, which are permissively licensed. I confirmed DeepFilterNet; the others need a check when they are added.
+- **Licence: MIT.** It is the simplest, and it fits the libraries above, which are permissively licensed. I confirmed DeepFilterNet; the others need a check when they are added. Borrowed Apache code keeps its notice, and GPL projects stay out.
 - **VB-CABLE stays a separate download.** The README links to it. Bundling it would tie the project to VB-Audio's terms.
 - **Unsigned downloads trigger a Windows warning.** That is fine for the two of you. For a public release, SignPath Foundation signs open-source projects for free and is worth a look.
 - **Build for yourselves first.** Phases 0 to 3 target your two PCs. An installer, docs and other people's setups come after it works for you.
@@ -194,7 +220,7 @@ A C#/.NET app would be quicker to prototype on Windows, but heavier to ship. I w
 | **0. Measure first** | A small script records each mic while you follow a two-minute routine, then prints the numbers | One evening | We know the separation in dB for each mic and which echo path you have |
 | **1. Advisor** | App shell, mic picker, live meters, pairing, guided test, results and suggestions, apply Windows mic level | Medium | You follow the advice, re-test, and a friend on the call confirms the echo is gone |
 | **2. Call check and live monitor** | Listening to Discord's output, a tray icon that flags bleed while you play | Small | The app catches echo during a real session without you running the test |
-| **3. Mic chain** | Virtual mic through VB-CABLE, gain, noise suppression, partner-aware gate, settings filled in from calibration | Large | Sonar's mic section is switched off and shouting no longer leaks |
+| **3. Mic chain** | Virtual mic through VB-CABLE, gain, noise suppression, partner-aware gate, settings filled in from calibration | Medium | Sonar's mic section is switched off and shouting no longer leaks |
 | **4. Optional** | Cancellation, own signed driver, installer polish | Large, open-ended | Decided after phase 3 |
 
 Phase 0 decides a lot. If your separation is already above 15 dB, phase 1 is likely the whole fix and phase 3 becomes a nice-to-have.
@@ -247,6 +273,15 @@ Windows audio and drivers
 - [Microsoft: per-app loopback capture](https://learn.microsoft.com/en-us/windows/win32/api/audioclientactivationparams/ns-audioclientactivationparams-audioclient_activation_params)
 - [Microsoft: application loopback sample](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/)
 - [miniaudio issue on the loopback build number](https://www.github.com/mackron/miniaudio/issues/484)
+
+Open-source projects reviewed
+- [noisegate](https://github.com/yashsomalkar/noisegate)
+- [AudioManager](https://github.com/Sdomit/AudioManager)
+- [crispy](https://github.com/sleep3r/crispy)
+- [Vox](https://github.com/samsam07/Vox)
+- [sonero](https://github.com/Tatsu21/sonero)
+- [Magic Mic](https://www.github.com/audo-ai/magic-mic)
+- [noise-suppression-for-voice](https://www.github.com/werman/noise-suppression-for-voice)
 
 Libraries and Discord
 - [cpal](https://docs.rs/crate/cpal/latest)
