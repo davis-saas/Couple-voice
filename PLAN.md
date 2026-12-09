@@ -11,7 +11,24 @@ Nothing is built yet. This is what I found, how the tool could work, and the ord
   3. **Cancellation** (only if level 2 is not enough). The app subtracts your partner's voice from your mic. This is the hard one.
 - Before writing any app, spend one evening recording both mics during a normal session and measuring the numbers. That tells us whether level 1 alone will fix it for you.
 
-I assumed both PCs run Windows (Sonar is Windows-only) and that you talk over Discord. The questions at the end check that.
+## Your setup
+
+| | |
+|---|---|
+| PCs | Both Windows 11 |
+| Mics | Fifine AM8 (dynamic, cardioid) and Fifine A6V (condenser, cardioid) |
+| Distance | 1.5 to 2 m apart |
+| Voice app | Discord |
+| Goal | A standalone app for the two of you first, then open source on GitHub |
+
+What this means for the plan:
+
+- **Both mics are directional.** A cardioid mic is least sensitive at its back, so pointing the back of each mic at the other person is free separation. Rooms reflect sound, so expect a modest gain, not a cure.
+- **Mic distance is your biggest lever.** These are desk mics, so they can sit anywhere from 5 to 40 cm from the mouth, and that distance sets the separation (numbers below).
+- **The A6V is probably the weaker side.** Condensers are usually used further from the mouth with the gain turned up. The mic's sensitivity is not the problem in itself, since it raises your voice and the bleed equally. Phase 0 will confirm or correct this.
+- **Windows 11 on both PCs** means the app can listen to Discord alone for the call check.
+- **Open source** rules out shipping our own driver and points to the free VB-CABLE as a separate install.
+- **Standalone app.** I read "dedicated app" as its own small program, not something tied to Discord. Level 2 hands over a normal virtual mic, so it works with Discord, in-game chat, or anything else.
 
 ## The problem, precisely
 
@@ -29,8 +46,8 @@ The tool can separate these by timing. Bleed across a room arrives almost instan
 
 Your mouth is much closer to your mic than hers is, so you are much louder in it. Sound drops about 6 dB each time the distance doubles:
 
-- Headset mic 5 cm from your mouth, partner 2 m away: about 32 dB of separation in theory.
-- Desk mic 30 cm from your mouth, partner 2 m away: about 16 dB.
+- Mic 10 cm from your mouth, partner 1.5 to 2 m away: about 24 to 26 dB of separation in theory.
+- Mic 30 cm from your mouth, same room: about 14 to 16 dB.
 
 Real rooms reflect sound, so expect less than that. A gate set between the two levels passes you and blocks her. It stops working when:
 
@@ -39,6 +56,15 @@ Real rooms reflect sound, so expect less than that. A gate set between the two l
 - She laughs or shouts. The bleed jumps over a fixed threshold.
 
 That last case is why a fixed gate "sometimes" fails, and it is what the partner-aware gate fixes.
+
+## What you can try before any app
+
+These cost nothing, and they are what the advisor would tell you first. Change one at a time so you can tell what helped.
+
+1. **Aim the mics.** Turn each mic so its back faces the other person.
+2. **Bring each mic to about 10 cm from the mouth, then turn its gain knob down** until your voice sits at a normal level in Discord.
+3. **In Discord, turn off automatic input sensitivity and automatic gain control.** Then set the sensitivity slider by hand, just above where her voice lights it up while you stay silent.
+4. **If the complaint is hearing each other twice,** mute each other in Discord. Your friends still hear you both.
 
 ## What exists today
 
@@ -134,8 +160,8 @@ A C#/.NET app would be quicker to prototype on Windows, but heavier to ship. I w
 
 | Option | How | Trade-off |
 |---|---|---|
-| **VB-CABLE** (recommended first) | The app plays the cleaned mic into the cable, Discord uses the cable as its mic | A separate free driver. VB-Audio allows bundling it in an installer as long as users can see it is their donationware product. |
-| Our own virtual mic driver | Build on Microsoft's sample driver | Publishing a driver needs an EV code-signing certificate and Microsoft's hardware program. The open-source Virtual Audio Driver project is still beta and needs Windows test mode. Only worth it for a public release. |
+| **VB-CABLE** (the choice for this project) | The app plays the cleaned mic into the cable, Discord uses the cable as its mic | A separate free driver you each install once. The open-source repo links to it and does not bundle it. |
+| Our own virtual mic driver | Build on Microsoft's sample driver | Out of scope. Publishing a driver needs a paid EV code-signing certificate and Microsoft's hardware program. The open-source Virtual Audio Driver project could replace VB-CABLE later, but it is still beta and needs Windows test mode. |
 | System effect on the mic (the Equalizer APO approach) | No virtual device at all | Reports of app-specific problems, and our gate would need live network data inside the Windows audio service. Unproven. |
 
 **Applying settings automatically.**
@@ -144,13 +170,20 @@ A C#/.NET app would be quicker to prototype on Windows, but heavier to ship. I w
 - Discord does have a way for apps to change voice settings, but it is a closed beta that is not accepting new developers. Plan on showing the exact numbers to type in.
 - Sonar has no official way for other apps to change its settings.
 
-**Listening to what Discord plays (the call check).** Windows can capture the audio of one app only. Microsoft documents this from build 20348, which in practice means Windows 11. On Windows 10 the app would capture all PC sound and ask you to pause the game during the check.
+**Listening to what Discord plays (the call check).** Windows can capture the audio of one app only. Microsoft documents this from build 20348, so it works on both your Windows 11 PCs. Windows 10 users of the open-source release would get a fallback: the app captures all PC sound and asks them to pause the game during the check.
+
+## Publishing as open source
+
+- **Licence: MIT.** It is the simplest, and it fits the libraries above, which are permissively licensed. I confirmed DeepFilterNet; the others need a check when they are added.
+- **VB-CABLE stays a separate download.** The README links to it. Bundling it would tie the project to VB-Audio's terms.
+- **Unsigned downloads trigger a Windows warning.** That is fine for the two of you. For a public release, SignPath Foundation signs open-source projects for free and is worth a look.
+- **Build for yourselves first.** Phases 0 to 3 target your two PCs. An installer, docs and other people's setups come after it works for you.
 
 ## Build plan
 
 | Phase | What | Size | Done when |
 |---|---|---|---|
-| **0. Measure first** | Record both mics during a normal session, analyse with a throwaway script | One evening | We know your separation in dB and which echo path you have |
+| **0. Measure first** | A small script records each mic while you follow a two-minute routine, then prints the numbers | One evening | We know the separation in dB for each mic and which echo path you have |
 | **1. Advisor** | App shell, mic picker, live meters, pairing, guided test, results and suggestions, apply Windows mic level | Medium | You follow the advice, re-test, and a friend on the call confirms the echo is gone |
 | **2. Call check and live monitor** | Listening to Discord's output, a tray icon that flags bleed while you play | Small | The app catches echo during a real session without you running the test |
 | **3. Mic chain** | Virtual mic through VB-CABLE, gain, noise suppression, partner-aware gate, settings filled in from calibration | Large | Sonar's mic section is switched off and shouting no longer leaks |
@@ -158,23 +191,26 @@ A C#/.NET app would be quicker to prototype on Windows, but heavier to ship. I w
 
 Phase 0 decides a lot. If your separation is already above 15 dB, phase 1 is likely the whole fix and phase 3 becomes a nice-to-have.
 
+Phase 0 in practice: the routine is silence, you talk, she talks, both talk. The script analyses the recordings on your own PCs and prints the levels, so no voice recordings leave the house or land in the repo. You paste the numbers back and we tune the plan to them.
+
 ## Risks and unknowns
 
 - **The separation may be too small for any gate.** Then the honest output is hardware and position advice. The tool is still useful, but software alone will not fix it.
 - **Anti-cheat.** I have not checked whether any game's anti-cheat objects to virtual audio devices. Test with the games you play before phase 3.
 - **Wi-Fi jitter.** The live gate depends on timely level reports. The fail-safe covers drops, but it needs testing on Wi-Fi, not only cable.
-- **Per-app capture on Windows 10.** The documented minimum build is disputed, so it needs a real test.
 - **Krisp's current free limits and Discord's current setting names** could not be confirmed. Sources conflict or are old, and Discord's developer docs were not reachable from this session.
 
-## Questions for you
+## Still open
 
-1. Are both PCs on Windows 10 or 11?
-2. What mics and headphones do you each use: headset boom mic or desk mic, closed or open headphones, or speakers?
-3. Is the call on Discord, in-game chat, or both?
-4. Is this for the two of you, or something you want to publish? That decides how much the driver and licensing matter.
-5. Roughly how far apart do you sit?
+1. Do you both wear headphones, or does either of you use speakers? Speakers next to a desk mic would be a bigger echo source than voice bleed, and that changes the first advice.
+2. Who uses which mic, and roughly how far is each mic from the mouth today? Phase 0 will show this anyway.
 
 ## Sources
+
+Your mics
+- [Fifine AM8 product page](https://fifinemicrophone.com/products/fifine-ampligame-am8-microphone)
+- [TechPowerUp: Fifine AmpliGame AM8 review](https://techpowerup.com/review/fifine-ampligame-am8)
+- [Fifine A6V product page](https://fifinemicrophone.com/products/fifine-ampligame-a6v-microphone)
 
 Existing tools
 - [SteelSeries: how to eliminate noise from the microphone](https://steelseries.com/en-hr/blog/how-to-eliminate-noise-from-microphone-communication-869)
