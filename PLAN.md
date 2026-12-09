@@ -155,7 +155,7 @@ I would not plan this in detail until level 2 has been tried on your setup.
 | Mic capture and playback | `cpal` | Uses the standard Windows audio system |
 | Finding the other PC | `mdns-sd` | Automatic discovery on the home network. Its docs still call it beta. |
 | Noise suppression, light | `nnnoiseless` | Pure-Rust port of RNNoise |
-| Noise suppression, stronger | DeepFilterNet | MIT or Apache licence, runs in real time on a laptop CPU, at least 20 ms latency |
+| Noise suppression, stronger | DeepFilterNet | MIT or Apache licence including the model, runs in real time on a laptop CPU, at least 20 ms latency. No longer maintained. |
 | Echo-canceller maths for level 3 | `aec3` | Pure-Rust port of the WebRTC echo canceller |
 | Sample-rate conversion | `rubato` | Needed when the mic and the virtual cable run at different rates |
 
@@ -183,32 +183,60 @@ A C#/.NET app would be quicker to prototype on Windows, but heavier to ship. I w
 
 ## Existing open-source projects to build on
 
-There is no project worth forking as the base, but several are worth borrowing from. None of them links two PCs, measures bleed, or gives advice, which are the parts that make this tool what it is.
+There is no project worth forking as the base, but several are worth borrowing from. None of them links two PCs, measures bleed, or gives advice.
 
-| Project | What it is | What to take | Why not fork it |
+I read the code and commit history of each one (as of 9 December 2026). Nothing was built or run: they are Windows programs, and I do not execute downloaded code.
+
+| Project | Activity | Code quality | Use it for |
 |---|---|---|---|
-| [noisegate](https://github.com/yashsomalkar/noisegate) | Windows tray app in Rust: mic, RNNoise, out to VB-CABLE. MIT or Apache. | The Windows audio engine pattern. It is the closest match to our level 2 chain. | Its own README calls it a pre-alpha scaffold, tested on nothing yet. 15 commits. |
-| [AudioManager](https://github.com/Sdomit/AudioManager) | Windows mixer in Tauri 2 and Rust with a gate, compressor, EQ and limiter per bus, out to VB-CABLE. | Gate, compressor and limiter code, and the Tauri-to-audio wiring. It is the closest match to our stack. | Much wider scope (a four-bus mixer), no noise suppression, and the licence is unclear: the file says Apache 2.0, the README badge says "Not yet granted". |
-| [crispy](https://github.com/sleep3r/crispy) | Tauri 2 app with RNNoise, plus recording and transcription. MIT. | How it wires Tauri, `cpal`, `rubato` and `nnnoiseless` together. | Documented for macOS only, and most of it is recording and transcription. |
-| [Vox](https://github.com/samsam07/Vox) | Two-peer voice over home-network UDP in Rust. MIT. | The network link, for sending audio during calibration. | Command line only, a beta, and you type the other PC's address by hand. |
-| [sonero](https://github.com/Tatsu21/sonero) | Open-source Sonar alternative with a full mic chain. MIT. | The order of the mic chain, as a reference. | Linux first, written in C++ and Qt. Its Windows build has no noise suppression. |
+| [sonero](https://github.com/Tatsu21/sonero) (C++ and Qt, MIT) | The most active: 61 commits from July to 30 November 2026, 30 of them in the last 90 days | High. The gate is a proper expander with attack, hold, release and hysteresis. Each processing stage has tests, and the automated builds test Linux and Windows. | The gate design and the order of the mic chain, ported to Rust |
+| [Vox](https://github.com/samsam07/Vox) (Rust, MIT) | 38 commits: a burst in June 2026, six more in November, the last on 28 November | High. Built milestone by milestone with design docs, a changelog and 68 tests. It measures network jitter and corrects clock drift. | The network link, and its clock-drift handling |
+| [AudioManager](https://github.com/Sdomit/AudioManager) (Rust and Tauri 2, Apache 2.0) | 217 commits from 25 May to 22 July 2026, nothing since | Mixed. The audio callbacks avoid locks and memory allocation, and settings reach the audio thread safely. But it handles clock drift by throwing audio away, a dead audio stream is not restarted, and some comments claim more than the code does. | Its gain-sharing automixer, its gate, and the way settings reach the audio thread. Check each piece before copying. |
+| [noisegate](https://github.com/yashsomalkar/noisegate) (Rust, MIT or Apache) | All 15 commits were made in under two hours on 25 April 2026, nothing since | A clean design with good comments, but it never ran properly: the last commits chase a capture stall. No tests, and no gate despite the name. | Reading only, as a sketch of a Windows audio engine |
+| [crispy](https://github.com/sleep3r/crispy) (Rust and Tauri 2, MIT) | 153 of 157 commits in January and February 2026, the last on 1 September | Weak on the live audio path. It takes a lock and allocates memory for every audio sample, has no drift handling, and its README describes features the live path does not have. | Nothing. Dropped. |
 
-Looked at and ruled out:
+Ruled out:
 
-- **Magic Mic** is Linux only and has no licence, so its code cannot be reused.
-- **noise-suppression-for-voice** and **Equalizer APO** are mature, but both are GPL. Using their code would force this project to be GPL too. We do not need either, since `nnnoiseless` covers noise suppression.
+- **Magic Mic** has had no commits since July 2021 and has no licence, so its code cannot be reused.
+- **noise-suppression-for-voice** is healthy (17 contributors, 44 commits in the last year) but GPL. Equalizer APO is GPL too. Using their code would force this project to be GPL, and `nnnoiseless` already covers noise suppression.
+
+Corrections to the first version of this section:
+
+- **An open-source gain-sharing automixer does exist.** AudioManager has one, written for several mics in one room on one PC. It is a reference for the couples logic, which we adapt so the levels arrive from the other PC.
+- **crispy is not an example of the `rubato` wiring.** It uses `rubato` only for transcription, not on the live path.
+- **AudioManager's licence is clear.** The licence file, notice file, README and contributing guide all say Apache 2.0. Only the README badge is stale. Its name and logo are excluded.
+- **sonero is stronger than a chain-order reference.** It also has a Windows mic path, though its Windows release has no noise suppression yet.
 
 What this means:
 
-- **Start a fresh small project and borrow.** Copy patterns and small pieces from the MIT and Apache projects, with credit in the README.
-- **Read before borrowing.** These are small hobby projects with few users. I read their READMEs, not their code.
-- **The couples part is ours to write.** I found no open-source gain-sharing mixer and no live bleed remover. That part is small: the level reports and the gate logic.
-- **Phase 3 gets smaller.** The riskiest plumbing (mic in, noise suppression, out to VB-CABLE) has working examples to follow.
-- **One licence question to settle.** The noisegate README says the DeepFilterNet3 model weights are for research and non-commercial use, while DeepFilterNet's own repo says MIT or Apache. RNNoise is the default until that is checked.
+- **Start a fresh small project and borrow.** Port or copy small pieces from the MIT and Apache projects, with credit in the README.
+- **Clock drift is the common weak spot.** The mic and VB-CABLE run on separate clocks. noisegate and crispy do not handle that, and AudioManager throws audio away when the gap grows, which clicks. Only Vox corrects it smoothly. Phase 3 has to design this in from the start.
+- **Most of these were written quickly with AI help.** noisegate took two hours, and most AudioManager commits carry an AI co-author line. The trustworthy ones have tests and a record of running on real hardware. Anything borrowed gets tested on your PCs.
+- **The couples part has a reference now,** but the two-PC version is still ours to write.
+
+### DeepFilterNet licence and status
+
+- **Licence: settled.** On 6 November 2026 the author changed the README to say all code and model weights are dual-licensed MIT or Apache 2.0. The "non-commercial" note in noisegate's README is wrong.
+- **Status: finished, not maintained.** It has 1,603 commits, almost all from 2021 to mid-2024. The licence note is the only commit in the last two years. It works, but expect no fixes.
+- **RNNoise stays the default.** DeepFilterNet is an optional stronger setting.
+
+### Health of the libraries the plan depends on
+
+| Library | Last commit | Commits in the last year | Licence |
+|---|---|---|---|
+| `cpal` | 8 Dec 2026 | 511 | Apache 2.0 |
+| `mdns-sd` | 6 Dec 2026 | 111 | Apache 2.0 or MIT |
+| `rubato` | 13 Nov 2026 | 115 | MIT or Apache 2.0 |
+| `nnnoiseless` | 28 Sep 2026 | 6 | BSD 3-Clause |
+| `aec3` | 5 Dec 2026 | 39 | MIT or BSD 3-Clause |
+
+`nnnoiseless` is quiet because it is a finished port, with releases since 2017. `aec3` is young, started in November 2025, and is only needed for level 3.
+
+Not checked: issue trackers and current star counts, since the GitHub API was not available for these repositories.
 
 ## Publishing as open source
 
-- **Licence: MIT.** It is the simplest, and it fits the libraries above, which are permissively licensed. I confirmed DeepFilterNet; the others need a check when they are added. Borrowed Apache code keeps its notice, and GPL projects stay out.
+- **Licence: MIT.** It is the simplest, and it fits the libraries above, which are all permissively licensed (confirmed from their repositories). Borrowed Apache code keeps its notice, and GPL projects stay out.
 - **VB-CABLE stays a separate download.** The README links to it. Bundling it would tie the project to VB-Audio's terms.
 - **Unsigned downloads trigger a Windows warning.** That is fine for the two of you. For a public release, SignPath Foundation signs open-source projects for free and is worth a look.
 - **Build for yourselves first.** Phases 0 to 3 target your two PCs. An installer, docs and other people's setups come after it works for you.
@@ -231,6 +259,7 @@ Phase 0 in practice: the routine is silence, you talk, she talks, both talk. She
 
 - **The separation may be too small for any gate.** Then the honest output is hardware and position advice. The tool is still useful, but software alone will not fix it.
 - **Anti-cheat.** I have not checked whether any game's anti-cheat objects to virtual audio devices. Test with the games you play before phase 3.
+- **Clock drift between the mic and VB-CABLE.** The two run on separate clocks, and most of the projects reviewed get this wrong. Handled badly, it causes clicks or growing delay over a long session.
 - **Wi-Fi jitter.** The live gate depends on timely level reports. The fail-safe covers drops, but it needs testing on Wi-Fi, not only cable.
 - **Krisp's current free limits and Discord's current setting names** could not be confirmed. Sources conflict or are old, and Discord's developer docs were not reachable from this session.
 
@@ -288,6 +317,7 @@ Libraries and Discord
 - [mdns-sd](https://docs.rs/crate/mdns-sd/latest)
 - [nnnoiseless](https://github.com/jneem/nnnoiseless)
 - [DeepFilterNet](https://github.com/rikorose/deepfilternet)
-- [aec3](https://docs.rs/crate/aec3/0.1.8)
+- [aec3](https://github.com/rubybit/aec3-rs)
+- [rubato](https://github.com/HEnquist/rubato)
 - [Discord RPC documentation](https://docs.discord.com/developers/topics/rpc)
 - [discord-api-types: OAuth2 scopes](https://discord-api-types.dev/api/discord-api-types-v10/enum/OAuth2Scopes)
