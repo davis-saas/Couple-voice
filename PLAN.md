@@ -16,16 +16,21 @@ Nothing is built yet. This is what I found, how the tool could work, and the ord
 | | |
 |---|---|
 | PCs | Both Windows 11 |
-| Mics | Fifine AM8 (dynamic, cardioid) and Fifine A6V (condenser, cardioid) |
+| Your mic | Fifine AM8 (dynamic, cardioid) |
+| Her mic | Fifine A6V (condenser, cardioid) or a SteelSeries headset mic |
+| Listening | Headphones, both of you |
 | Distance | 1.5 to 2 m apart |
 | Voice app | Discord |
 | Goal | A standalone app for the two of you first, then open source on GitHub |
 
 What this means for the plan:
 
-- **Both mics are directional.** A cardioid mic is least sensitive at its back, so pointing the back of each mic at the other person is free separation. Rooms reflect sound, so expect a modest gain, not a cure.
-- **Mic distance is your biggest lever.** These are desk mics, so they can sit anywhere from 5 to 40 cm from the mouth, and that distance sets the separation (numbers below).
-- **The A6V is probably the weaker side.** Condensers are usually used further from the mouth with the gain turned up. The mic's sensitivity is not the problem in itself, since it raises your voice and the bleed equally. Phase 0 will confirm or correct this.
+- **The likely main direction is your voice into her A6V.** Condensers are usually used further from the mouth with the gain turned up. The mic's sensitivity is not the problem in itself, since it raises her voice and the bleed equally. Your AM8 is a dynamic mic meant to be used close, so her voice into your mic is probably the smaller problem. Phase 0 will confirm or correct both.
+- **Her headset mic is a ready-made comparison.** It sits a few centimetres from her mouth, which gives about 30 to 36 dB of separation in theory. If the echo disappears when she uses it, the A6V's position and gain are the cause.
+- **Both desk mics are directional.** A cardioid mic is least sensitive at its back, so pointing the back of each mic at the other person is free separation. Rooms reflect sound, so expect a modest gain, not a cure.
+- **Mic distance is the biggest lever for the desk mics.** They can sit anywhere from 5 to 40 cm from the mouth, and that distance sets the separation (numbers below).
+- **Headphones on both sides make headphone leak (path C below) unlikely.** It stays in the tool as a quick check, not a focus.
+- **She switches mics, so the app keeps one calibration per mic** and picks it by whichever mic is selected.
 - **Windows 11 on both PCs** means the app can listen to Discord alone for the call check.
 - **Open source** rules out shipping our own driver and points to the free VB-CABLE as a separate install.
 - **Standalone app.** I read "dedicated app" as its own small program, not something tied to Discord. Level 2 hands over a normal virtual mic, so it works with Discord, in-game chat, or anything else.
@@ -61,10 +66,11 @@ That last case is why a fixed gate "sometimes" fails, and it is what the partner
 
 These cost nothing, and they are what the advisor would tell you first. Change one at a time so you can tell what helped.
 
-1. **Aim the mics.** Turn each mic so its back faces the other person.
-2. **Bring each mic to about 10 cm from the mouth, then turn its gain knob down** until your voice sits at a normal level in Discord.
-3. **In Discord, turn off automatic input sensitivity and automatic gain control.** Then set the sensitivity slider by hand, just above where her voice lights it up while you stay silent.
-4. **If the complaint is hearing each other twice,** mute each other in Discord. Your friends still hear you both.
+1. **Compare her two mics.** Play one session with her headset mic and one with the A6V. If the echo only shows up with the A6V, the fastest fix is the headset mic whenever you play together, and the steps below are about making the A6V usable too.
+2. **Aim the desk mics.** Turn each one so its back faces the other person.
+3. **Bring each desk mic to about 10 cm from the mouth, then turn its gain knob down** until the voice sits at a normal level in Discord.
+4. **In Discord, turn off automatic input sensitivity and automatic gain control.** Then set the sensitivity slider by hand, just above where the other person's voice lights it up while you stay silent.
+5. **If the complaint is hearing each other twice,** mute each other in Discord. Your friends still hear you both.
 
 ## What exists today
 
@@ -90,6 +96,8 @@ Both people open the app. The apps find each other on the home network and show 
 3. **She talks, you stay quiet.** The same, reversed.
 4. **Call check (optional).** With both of you in a Discord call, you talk and the app listens to what Discord plays in your headphones. If your own voice comes back, the echo is still getting through after Discord's processing. This is the pass or fail test for the whole setup.
 5. **Leak check (optional).** Plays a tone in the headphones and listens for it in the mic.
+
+The result is saved per mic, so her A6V and her headset mic each get their own numbers and advice.
 
 For each mic the app then knows three numbers: your voice level, the bleed level, and the noise floor. The gap between the first two is the **separation**, and it decides the advice:
 
@@ -191,7 +199,7 @@ A C#/.NET app would be quicker to prototype on Windows, but heavier to ship. I w
 
 Phase 0 decides a lot. If your separation is already above 15 dB, phase 1 is likely the whole fix and phase 3 becomes a nice-to-have.
 
-Phase 0 in practice: the routine is silence, you talk, she talks, both talk. The script analyses the recordings on your own PCs and prints the levels, so no voice recordings leave the house or land in the repo. You paste the numbers back and we tune the plan to them.
+Phase 0 in practice: the routine is silence, you talk, she talks, both talk. She runs it twice, once per mic, so we get numbers for all three mics. The script analyses the recordings on your own PCs and prints the levels, so no voice recordings leave the house or land in the repo. You paste the numbers back and we tune the plan to them.
 
 ## Risks and unknowns
 
@@ -200,10 +208,9 @@ Phase 0 in practice: the routine is silence, you talk, she talks, both talk. The
 - **Wi-Fi jitter.** The live gate depends on timely level reports. The fail-safe covers drops, but it needs testing on Wi-Fi, not only cable.
 - **Krisp's current free limits and Discord's current setting names** could not be confirmed. Sources conflict or are old, and Discord's developer docs were not reachable from this session.
 
-## Still open
+## Next step
 
-1. Do you both wear headphones, or does either of you use speakers? Speakers next to a desk mic would be a bigger echo source than voice bleed, and that changes the first advice.
-2. Who uses which mic, and roughly how far is each mic from the mouth today? Phase 0 will show this anyway.
+No questions are open. The next step is phase 0, on your go-ahead.
 
 ## Sources
 
