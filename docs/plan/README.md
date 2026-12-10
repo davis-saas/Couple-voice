@@ -35,6 +35,7 @@ does two things:
 | `09-decisions.md` | When a spec looks wrong or a choice looks odd. Add to it when you change a decision. |
 | `appendix-a-verified-snippets.md` | Before calling `cpal`, `rubato`, `nnnoiseless`, `quinn`, `rustls`, `rcgen` or `mdns-sd`. |
 | `appendix-b-simulation.md` | Before touching gate constants or simulation thresholds. |
+| `reference/gate_sim.py`, `reference/gate_vector.json` | The design model behind appendix B, and 6000 gate decisions from it that the Rust gate must reproduce (task M6-T1). |
 
 ## Milestones at a glance
 
@@ -44,15 +45,15 @@ real call, and only then build the full interface.
 | ID | Milestone | Ends with |
 |---|---|---|
 | M0 | Repository scaffold, CI, empty app that builds on Windows | Installer and `cv-probe.exe` download from CI |
-| M1 | `cv-core` foundations: levels, filters, statistics, noise suppression wrapper, trace files | Tests green |
-| M2 | `cv-audio` capture and `cv-probe devices` / `solo` | **H0a**: user runs a 5-minute check on both PCs |
-| M3 | Calibration analysis, advice rules, simulation model | Tests green |
-| M4 | `cv-net`: identity, discovery, pairing, transport | Two-instance tests green on Linux |
-| M5 | `cv-probe pair` and `calibrate` | **H0b**: user measures the real room. Decision gate **G1** |
-| M6 | Engine core: gate, partner envelope, drift buffer | Simulation acceptance green |
-| M7 | Engine I/O and `cv-probe run` | **H1**: headless mic chain in a real Discord call. Gate **G2** |
-| M8 | `cv-app`, Tauri shell and interface | **H2**: user runs the real app |
-| M9 | Call check, live monitor, tray, diagnostics | **H3**: soak test |
+| M1 | `cv-core` foundations: levels, filters, statistics, noise suppression wrapper, level reports, trace files, solo analysis | Tests green |
+| M2 | `cv-audio` capture, test backends, and `cv-probe devices` / `solo` | **H0a**: user runs a 5-minute check on both PCs |
+| M3 | Calibration analysis, advice rules, simulation model of two PCs in one room | Tests green |
+| M4 | `cv-net`: identity, discovery, pairing, transport, peer manager | Two-instance tests green on Linux |
+| M5 | Controller part 1, the two-PC test rig, `cv-probe pair` and `calibrate` | **H0b**: user measures the real room. Decision gate **G1** |
+| M6 | Engine core: gate, gain stage, output queue, trace replay | Simulation acceptance green |
+| M7 | Playback, controller part 2 (mic chain), latency test, `cv-probe run` | **H1**: mic chain without a window in a real Discord call. Gate **G2** |
+| M8 | Controller part 3, Tauri shell, all screens, diagnostics | **H2**: user runs the real app |
+| M9 | Call check, tray menu, start with Windows | **H3**: call check and a 30-minute session |
 | M10 | Release: installer, documents, licences, v0.1.0 | Gate **G3**, public release |
 | M11 | Optional and research items | No fixed end |
 
@@ -92,3 +93,6 @@ for that:
 | Trace | A file of per-frame levels and received reports. It contains no audio. |
 | Mic chain | Capture, process, and play into a virtual cable that Discord uses as its microphone. |
 | VB-CABLE | A free virtual audio cable from VB-Audio. The user installs it separately. |
+| Controller | The one task in `cv-app` that owns all app state. The window and `cv-probe` both drive it. |
+| Rig | The test crate `cv-rig`: two controllers, a simulated sound card and a modelled room in one process. |
+| Virtual time | Time from a clock that tests move by hand, so a one-minute calibration runs in milliseconds. |

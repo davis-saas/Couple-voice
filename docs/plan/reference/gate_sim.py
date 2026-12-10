@@ -6,8 +6,11 @@ It is the source of the numbers in docs/plan/appendix-b-simulation.md and the mo
 crates/cv-sim ports to Rust. Needs Python 3 and numpy only.
 
     python3 gate_sim.py base     # coupling sweep, default parameters
+    python3 gate_sim.py far      # the same for weak coupling (-35 and -30 dB)
     python3 gate_sim.py sweep    # margins, coupling percentile, hold and envelope window
     python3 gate_sim.py net      # report delay, jitter and loss against the wait time W
+    python3 gate_sim.py stats    # own-level spread and thresholds behind the tables
+    python3 gate_sim.py export > gate_vector.json   # per-frame test vector for the Rust gate
 """
 import sys
 from collections import deque
@@ -158,7 +161,7 @@ def gate(L, P, t_noise, t_static, mode, M_open, M_keep, hyst, hold_fr, hold_part
     return g
 
 
-def evaluate(w, W_ms=20, net_ms=8.0, jit_ms=3.0, loss=0.0, M_open=4.0, M_keep=2.0, hyst=4.0, hold_fr=20, hold_partner_fr=4, chi_q=98, H_fr=15):
+def evaluate(w, W_ms=20, net_ms=8.0, jit_ms=3.0, loss=0.0, M_open=4.0, M_keep=2.0, hyst=4.0, hold_fr=20, hold_partner_fr=4, chi_q=98, H_fr=15, keep=False):
     r=np.random.default_rng(77+w['seed']); W_fr=W_ms/10.0
     N90=pct(w['sil'][1],90); N99=pct(w['sil'][1],99)
     LBo=w['own'][1]; ref=pct(LBo,95)
@@ -195,7 +198,10 @@ def evaluate(w, W_ms=20, net_ms=8.0, jit_ms=3.0, loss=0.0, M_open=4.0, M_keep=2.
         solo=own_on&~bleed_on; dt=own_on&bleed_on
         out[mode]=(100*leak_fr, supp_all, 100*(g&solo).sum()/max(1,solo.sum()), 100*(g&dt).sum()/max(1,dt.sum()),
                    100*e_o[g&dt].sum()/max(1e-15,e_o[dt].sum()), 100*e_o[g&own_on].sum()/max(1e-15,e_o[own_on].sum()))
-    return dict(C_hi=C_hi,C_p50=C_p50,sep_worst=sep_worst,sep_typ=sep_typ,t_static=t_static,own_peak_p10=own_peak_p10,own_p10=own_p10,own_p50=own_p50,b95=b95,res=out)
+    o=dict(C_hi=C_hi,C_p50=C_p50,sep_worst=sep_worst,sep_typ=sep_typ,t_static=t_static,t_noise=t_noise,N90=N90,N99=N99,
+           own_peak_p10=own_peak_p10,own_p10=own_p10,own_p50=own_p50,b95=b95,res=out)
+    if keep: o['L']=LB; o['E']=E
+    return o
 
 
 def show(c, variants, seeds=(0,1)):
@@ -213,8 +219,61 @@ def show(c, variants, seeds=(0,1)):
 
 HDR="coupl | C_p50  C_hi | sepW sepT | mode    | leak%fr bleed_dB | solo% dt%   dtE%  allE%  | variant"
 
+
+def export_vector(c_db=-12.0, seed=0, seconds=60):
+    """Per-frame input and expected gate state for the Rust gate test (task M6-T1).
+
+    Levels are rounded to hundredths of a dB. Frames whose level sits within 0.01 dB of a threshold
+    are moved by 0.03 dB, so that f32 and f64 arithmetic can never disagree about a decision.
+    """
+    M_open, M_keep, hyst, hold_fr, hold_partner_fr = 4.0, 2.0, 4.0, 20, 4
+    o=evaluate(make_world(c_db, seed, dur=seconds), keep=True)
+    cdb=lambda x: int(round(float(x)*100))
+    L=np.clip(np.round(o['L']*100),-12000,0).astype(np.int64); E=np.clip(np.round(o['E']*100),-12000,0).astype(np.int64)
+    C=cdb(o['C_hi']); tn=cdb(o['t_noise']); ts=cdb(o['t_static']); Mo=cdb(M_open); Mk=cdb(M_keep); hy=cdb(hyst)
+    near=lambda a,b: np.abs(a-b)<=1
+    for _ in range(50):
+        P=E+C
+        bad_E=near(P+Mk, tn-hy)
+        bad_L=near(L,np.maximum(tn,P+Mo))|near(L,np.maximum(tn-hy,P+Mk))|near(L,P+Mo)|near(L,P+Mk)|near(L,tn)|near(L,tn-hy)|near(L,ts)|near(L,ts-hy)
+        if not bad_E.any() and not bad_L.any(): break
+        E[bad_E]+=3; L[bad_L]+=3
+    else:
+        raise SystemExit('could not move all frames away from the thresholds')
+    Lf=L/100.0; Pf=(E+C)/100.0
+    gp=gate(Lf,Pf,tn/100.0,ts/100.0,'partner',M_open,M_keep,hyst,hold_fr,hold_partner_fr)
+    gs=gate(Lf,Pf,tn/100.0,ts/100.0,'static',M_open,M_keep,hyst,hold_fr,hold_partner_fr)
+    bits=lambda g: ''.join('1' if v else '0' for v in g)
+    arr=lambda a: '['+','.join(str(int(v)) for v in a)+']'
+    print('{')
+    print(' "about": "Reference vector for the gate logic of docs/plan/03-dsp-spec.md section 4.2. Made by docs/plan/reference/gate_sim.py export. Levels are hundredths of a dB. One entry per 10 ms frame.",')
+    print(' "scenario": {"coupling_db": %g, "seed": %d, "seconds": %d, "link_ms": 8, "jitter_ms": 3, "w_ms": 20},' % (c_db, seed, seconds))
+    print(' "params": {"t_noise_db": %.2f, "t_static_db": %.2f, "c_hi_db": %.2f, "m_open_db": %g, "m_keep_db": %g, "hyst_db": %g, "hold_ms": %d, "hold_partner_ms": %d},'
+          % (tn/100.0, ts/100.0, C/100.0, M_open, M_keep, hyst, hold_fr*10, hold_partner_fr*10))
+    print(' "frames": %d,' % len(L))
+    print(' "opens": {"partner": %d, "static": %d},' % (int(np.sum(gp[1:]&~gp[:-1])+gp[0]), int(np.sum(gs[1:]&~gs[:-1])+gs[0])))
+    print(' "l_cdb": %s,' % arr(L))
+    print(' "e_cdb": %s,' % arr(E))
+    print(' "open_partner": "%s",' % bits(gp))
+    print(' "open_static": "%s"' % bits(gs))
+    print('}')
+
+
+def show_stats(couplings=(-25,-18,-12,-8), seeds=(0,1)):
+    print("coupl seed |  N90    N99  | own_p50 own_p10 own_peak_p10 | p50-p10 p50-peak_p10 | bleed_p95 t_noise t_static | C_p50  C_hi  C_hi-C_p50")
+    for c in couplings:
+        for s in seeds:
+            o=evaluate(make_world(c,s))
+            print(f"{c:5.0f} {s:4d} | {o['N90']:6.1f} {o['N99']:6.1f} | {o['own_p50']:7.1f} {o['own_p10']:7.1f} {o['own_peak_p10']:12.1f} |"
+                  f" {o['own_p50']-o['own_p10']:7.1f} {o['own_p50']-o['own_peak_p10']:12.1f} | {o['b95']:9.1f} {o['t_noise']:7.1f} {o['t_static']:8.1f} |"
+                  f" {o['C_p50']:5.1f} {o['C_hi']:5.1f} {o['C_hi']-o['C_p50']:6.1f}", flush=True)
+
 if __name__=='__main__':
     which=sys.argv[1] if len(sys.argv)>1 else 'base'
+    if which=='export':
+        export_vector(); sys.exit(0)
+    if which=='stats':
+        show_stats(); sys.exit(0)
     print(HDR)
     if which=='base':
         for c in (-25,-18,-12,-8,-5): show(c,[('base',{})])

@@ -29,6 +29,10 @@ code `CABLE_MISSING` or `AUDIO_OPEN_FAILED` is sent.
    very first run the mode is `off` until a microphone is chosen.
 4. Start timers: meters 30 Hz, volume poll 1 Hz, device poll every 2 s, ping every 2 s.
 
+Time: the controller takes `now` from `AppDeps.clock` for everything it compares with audio
+(calibration steps, the solo check, the call check, the latency test). Ordinary housekeeping
+timers (polls, retries, debounce) use tokio time.
+
 ### 1.3 Stream supervision
 
 - `CaptureSink::on_error` or a failed open sets `stream = error` with a code, stops the streams,
@@ -64,6 +68,14 @@ of `03-dsp-spec.md` section 3. Rules:
 - While calibration runs, the gate is forced open in `process` mode so friends in a call are not
   cut off unexpectedly; the wizard's first page tells the user to mute in Discord.
 - On success both sides save the profile and recompute advice.
+- Step lengths and the countdown come from `AppDeps.cal_timing` on the host and travel in
+  `cal_start`.
+
+The calibration logic is a state machine without I/O, `cv_app::calibration::Orchestrator`. Its
+inputs are control messages from the partner, commands from the user, one `Telemetry` per frame and
+the clock time. Its outputs are control messages to send, `calibration` state changes and, at the
+end, the profile. The controller only feeds it and carries out what it returns. This lets the whole
+flow be tested on virtual time without a network (`07-testing-and-validation.md` section 2).
 
 ### 1.6 Advice actions
 
@@ -75,6 +87,37 @@ of `03-dsp-spec.md` section 3. Rules:
 
 After a volume change the profile's `norm_offset_db` updates on the next poll, so the gate keeps
 working without a new calibration.
+
+### 1.7 Solo check
+
+`run_solo_check` needs a running capture stream and no partner. The controller shows a 3-second
+countdown, records 5 seconds of quiet, shows another countdown, records 10 seconds of talking, and
+runs `analyse_silence`, `analyse_talker` and `advise_solo` (DSP spec 3.2, 3.3 and 6). It fails with
+`CAL_NOT_SILENT` or `CAL_TOO_QUIET` exactly as a calibration step would.
+
+The result goes to `solo_check`. Its advice also goes into `advice`: for the four IDs that the solo
+check can produce, the newest measurement wins, whether it came from a calibration or a solo check.
+
+### 1.8 Call check
+
+Rules for the flow of `04-network-protocol.md` section 5.4 and the analysis of DSP spec 7:
+
+- Needs: link trusted and connected, both streams running, no calibration in progress.
+- The guest sees "Anna wants to run the call check" with Accept and Not now.
+- In its own round, each PC opens a loopback stream on the playback device (`devices.check_playback`,
+  or the Windows default output when that is null), records its own `L_det` and the loopback level
+  for `duration_ms`, closes the loopback stream and runs the analysis.
+- The gate keeps working normally during the check. The point is to test the chain as it is used.
+- A loopback stream that cannot be opened ends the check with `CHECK_LOOPBACK_FAILED`.
+
+### 1.9 Latency test and traces
+
+- `run_latency_test` needs mode `process` and a capture device whose name contains "CABLE Output".
+  The controller opens that device as a second capture stream, forces the gate open for 3 seconds
+  while the user talks, runs the analysis of DSP spec 8 and closes the stream. Codes:
+  `LATENCY_NO_CABLE`, `LATENCY_NO_SPEECH`.
+- `start_trace` writes a `.cvtrace` file into `traces/` in the data folder for the given number of
+  minutes, or until `stop_trace`. A task outside the audio thread does the writing.
 
 ## 2. Types shared with the interface
 
@@ -88,7 +131,7 @@ All derive `serde::Serialize`, `serde::Deserialize` and `ts_rs::TS`. Enums use
 |---|---|---|
 | `app_version` | string | |
 | `me` | `{ instance_id, name }` | |
-| `devices` | `{ inputs[], outputs[], selected_input, selected_output, cable_present, input_volume }` | `cable_present`: an output whose name contains "CABLE Input" exists |
+| `devices` | `{ inputs[], outputs[], selected_input, selected_output, check_playback, cable_present, input_volume }` | `cable_present`: an output whose name contains "CABLE Input" exists. `check_playback`: the device the call check listens to, null for the Windows default |
 | `mode` | `off` \| `monitor` \| `process` | |
 | `stream` | `stopped` \| `starting` \| `running` \| `error { code, message }` | |
 | `link` | `idle` \| `connecting { target }` \| `pairing` \| `connected` \| `reconnecting { since_s }` | |
@@ -101,7 +144,8 @@ All derive `serde::Serialize`, `serde::Deserialize` and `ts_rs::TS`. Enums use
 | `advice` | `[{ id, severity, title, body, action: null \| { label }, applied }]` | Text is produced in Rust so `cv-probe` prints the same words |
 | `chain` | `{ preset, ns_enabled, gate_enabled, bypass, out_gain_db, stale_policy, overrides, partner_mode_active, w_ms }` | |
 | `session` | `{ since_utc, opens, blocked_partner_s, underruns, overruns, splices, late_raises, rtt_ms, reports_lost_pct }` | |
-| `call_check` | `idle` \| `running { role, ms_left }` \| `done { me: Result, partner: Result }` \| `failed { code }` | |
+| `solo_check` | `idle` \| `countdown { phase, ms_left }` \| `recording { phase, ms_left }` \| `done { noise_n90_db, own_p50_db, max_peak_db, clipped, speech_s }` \| `failed { code }` | `phase` is `quiet` or `talk`. Levels are raw levels |
+| `call_check` | `idle` \| `asking_partner` \| `incoming { from }` \| `countdown { i_talk, ms_left }` \| `recording { i_talk, ms_left }` \| `done { mine, partners }` \| `failed { code }` | `mine` and `partners` are `{ outcome, echo_level_db, echo_delay_ms }` for the round where I talked and the round where my partner talked |
 | `latency_test` | `idle` \| `running` \| `done { ms }` \| `failed { code }` | |
 | `trace` | `idle` \| `recording { seconds_left, path }` | |
 | `settings` | `{ autostart, close_to_tray, port }` | |
@@ -129,7 +173,10 @@ All derive `serde::Serialize`, `serde::Deserialize` and `ts_rs::TS`. Enums use
 | `cal_answer` | `accept` |
 | `apply_advice`, `undo_advice` | `id` |
 | `set_chain` | Any subset of the `chain` fields |
-| `run_solo_check`, `run_call_check`, `run_latency_test` | |
+| `run_solo_check`, `cancel_solo_check`, `run_latency_test` | |
+| `run_call_check`, `cancel_call_check`, `call_check_retry_round` | |
+| `call_check_answer` | `accept` |
+| `select_check_playback` | `id` or null |
 | `start_trace` | `minutes` |
 | `stop_trace` | |
 | `export_diagnostics` | `path` |
@@ -157,6 +204,9 @@ All derive `serde::Serialize`, `serde::Deserialize` and `ts_rs::TS`. Enums use
 | `PAIR_FAILED` | "Pairing was cancelled or the codes did not match." |
 | `CAL_TIMEOUT`, `CAL_PARTNER_BUSY` | "Your partner's PC did not answer." / "Your partner's app is busy." |
 | `CAL_*` | As in the DSP spec |
+| `CHECK_TIMEOUT`, `CHECK_DECLINED` | "Your partner's PC did not answer." / "Your partner chose not to run the call check now." |
+| `CHECK_LOOPBACK_FAILED` | "Could not listen to the playback device." |
+| `LATENCY_NO_CABLE`, `LATENCY_NO_SPEECH` | "The delay can only be measured through VB-CABLE." / "We did not hear you. Try again and keep talking." |
 | `VOLUME_SET_FAILED` | "Windows did not accept the new input volume." |
 | `PROFILE_SCHEMA_NEWER`, `CONFIG_CORRUPT` | "This file was written by a newer version." / "Settings were damaged and have been reset." |
 
@@ -221,11 +271,11 @@ Rules:
 
 Fixtures to create (each is also a Playwright screenshot):
 
-`first-run`, `no-partner`, `discovered-untrusted`, `pairing-code`, `connected-uncalibrated`,
-`cal-incoming`, `cal-countdown-i-talk`, `cal-recording-partner-talks`, `cal-step-failed`,
-`results-excellent`, `results-good`, `results-poor`, `chain-on-partner-aware`,
+`first-run`, `no-partner`, `solo-result`, `discovered-untrusted`, `pairing-code`,
+`connected-uncalibrated`, `cal-incoming`, `cal-countdown-i-talk`, `cal-recording-partner-talks`,
+`cal-step-failed`, `results-excellent`, `results-good`, `results-poor`, `chain-on-partner-aware`,
 `chain-on-static-fallback`, `chain-cable-missing`, `reconnecting`, `mic-unplugged`,
-`call-check-pass`, `call-check-fail`, `settings`.
+`call-check-incoming`, `call-check-pass`, `call-check-fail`, `settings`. That is 22.
 
 ## 5. Screens
 
@@ -241,7 +291,7 @@ Fixtures to create (each is also a Playwright screenshot):
 | Area | Content |
 |---|---|
 | Top bar | "Couple Voice". Connection pill: "Connected to Anna-PC", "Not connected", "Reconnecting…" |
-| Your microphone | Device name. Level meter with a marker at the current opening threshold. Gate lamp with a word: "Open", "Closed: quiet", "Closed: partner talking", "Bypassed" |
+| Your microphone | Device name. Level meter with a marker at the current opening threshold. Gate lamp with a word: "Open", "Closed: quiet", "Closed: partner talking", "Bypassed". Button "Check my microphone" (works without a partner). While it runs: "Stay quiet." with a 5-second timer, then "Now talk in your normal gaming voice." with a 10-second timer. Afterwards one line, for example "Background noise -70 dB · Your voice -30 dB · No distortion", and any advice cards from the check |
 | Partner | Name, microphone name, their level meter. "Not connected" state with a Pair button |
 | Status | Verdict badge and one sentence, for example "Separation 12 dB. Clean with the smart gate." Button: Calibrate or Calibrate again. Banner when the profile is stale or missing |
 | Mode | Three-way switch: Off, Monitor, Mic chain |
@@ -309,9 +359,11 @@ label; after applying, "Done" and Undo.
 ### Call check
 
 Instructions: "Join a voice channel with only the two of you. Unmute each other. Pause game sound."
-Start. Then for each person in turn: "Anna: talk for 8 seconds." Result per direction: "Pass: your
-voice did not come back through Ben's microphone." or "Fail: your voice came back at -31 dB,
-180 ms late."
+A list "Where do you hear Discord?" with the playback devices, default "Windows default". Start.
+The partner's PC asks "Anna wants to run the call check." with Accept and Not now. Then for each
+person in turn: "Anna: talk for 8 seconds." Result per direction: "Pass: your voice did not come
+back through Ben's microphone." or "Fail: your voice came back at -31 dB, 180 ms late." or "We did
+not hear you. Try again and keep talking for 8 seconds." with a Try again button.
 
 ### Settings
 

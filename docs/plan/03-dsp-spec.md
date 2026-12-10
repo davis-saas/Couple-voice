@@ -99,6 +99,9 @@ The PC that starts calibration is the host. Its user is A; the other is B.
 A 3-second countdown precedes each step. The first and last 300 ms of each step are left out of
 the analysis. Both PCs stay in Monitor or Process mode throughout, so level reports flow both ways.
 
+The lengths are the defaults of `CalTiming { countdown_ms: 3000, silence_ms: 5000, normal_ms: 10000,
+loud_ms: 6000 }`. The host sends them in `cal_start`. Only tests use other values.
+
 During each step each PC keeps, per frame: `L_raw`, `L_det`, `peak_db`, `vad`, and `E`, the partner
 envelope exactly as the engine computes it from the reports that have arrived (section 4.1). No
 clock synchronisation is needed, because each PC only compares its own microphone with the reports
@@ -486,6 +489,11 @@ in the text) and an optional `action`. Text templates are in `05-app-and-ui-spec
 Gain changes do not change separation. They only keep levels healthy. The text for `A-PLACE` says
 so, because users expect "turn it down" to help.
 
+**Solo check.** `advise_solo(noise, own_normal, context)` serves the check that needs no partner
+(`cv-probe solo` and the app's "Check my microphone"). It measures a quiet step and a normal talking
+step, analysed as in 3.2 and 3.3, and applies only `A-CLIP`, `A-GAIN-LOW`, `A-GAIN-HIGH` and
+`A-NOISE`, using the normal step wherever a rule names the loud step.
+
 ## 7. Call check (milestone M9)
 
 Purpose: find out whether A's voice really comes back out of the call through B's microphone,
@@ -504,10 +512,13 @@ Analysis on A's PC:
 5. If present: `echo_level_db` = median of `10*log10(y[k+lag])` over A's active frames, and
    `echo_delay_ms = 10 * lag`.
 
-Result: `pass` (no echo), or `fail` with level and delay. Then the roles swap.
+Result: `pass` (no echo), `fail` with level and delay, or `no_speech` when A's microphone had
+less than 2 seconds of active frames (active as in 3.3; without a profile, -60 dBFS stands in for
+`n90_det + 10`). Then the roles swap.
 
 Loopback captures everything the PC plays. The instructions tell the user to pause game sound for
-the 20 seconds the check takes.
+the half minute the check takes. The loopback device is the Windows default playback device unless
+the user picks another on the Call check screen.
 
 ## 8. Latency test (milestone M7)
 
@@ -554,8 +565,9 @@ how gate constants are tuned on real data without any audio.
 | Report encoding | kind 1, flags 0x02, seq 1234, t_ms 567890, det -2650, raw -2410, prev_max -2300, vad 200 | `0102d204000052aa0800a6f596f604f7c800` |
 | Envelope | Reports at -30 every 10 ms for 1 s, then none | -30 for 150 ms after the last, then falling 0.6 dB per frame |
 | Envelope | One report lost, its level was -20, others -40, next report has `prev_max` -20 | E reaches -20 when the next report arrives |
-| Gate, static | `t_static` -40, L = -30 for 5 frames then -60 | Opens on frame 1, stays open 20 more frames, closes on the 21st |
-| Gate, partner | `t_noise` -70, `c_hi` -20, E = -20 (P = -40), L = -38 | Stays closed (needs -36) |
-| Gate, partner | Same, L = -35 for 3 frames, then -39 | Opens on frame 1 (-35 is above -36). -39 is below `t_keep` (-38), so it stays open for 4 more frames and is closed on the 5th |
-| Gate, partner hold | Open, partner active, L drops below `t_keep` | Closed after `hold_partner_ms`, not `hold_ms` |
+| Gate, static | `t_static` -40, `hold_ms` 200. L = -30 on frames 1 to 5, then -60 | Open on frames 1 to 25 (5 frames of speech, then 20 frames of hold). Closed from frame 26 |
+| Gate, partner | `t_noise` -70, `c_hi` -20, E = -20 (so P = -40, `t_open` -36, `t_keep` -38), L = -38 on every frame | Never opens |
+| Gate, partner | Same, `hold_partner_ms` 40. L = -35 on frames 1 to 3, then -39 | Open on frames 1 to 7 (3 frames of speech, then 4 frames of the short hold, because -39 is below `t_keep`). Closed from frame 8 |
+| Gate, partner hold | Gate open with 20 frames of hold left, then the partner becomes active and L drops below `t_keep` | Closed on the 5th frame after the drop: the hold is cut to `hold_partner_ms` |
+| Gate, long sequence | `reference/gate_vector.json`: 6000 frames of levels and envelope from the reference simulation, with the expected open or closed state per frame for the partner-aware and the static gate | Every frame matches. The file's levels are hundredths of a dB and avoid ties, so `f32` rounding cannot change a decision |
 | Output queue | Render 100 ppm slow for 10 simulated minutes, gate closed half the time | `silent_drops` about 6, no splices, no underruns |

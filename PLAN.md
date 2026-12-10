@@ -2,6 +2,8 @@
 
 Nothing is built yet. This is what I found, how the tool could work, and the order I would build it in.
 
+This document is the background. The task-by-task build plan is in [`docs/plan/`](docs/plan/README.md). Where the two differ, `docs/plan/` is right; the differences are recorded in [`docs/plan/09-decisions.md`](docs/plan/09-decisions.md) as D6, D11, D15 and D21.
+
 ## Short version
 
 - The idea is sound, and I found no consumer tool that does it. Every existing mic tool works on one PC alone. None measures how much of your voice lands in your partner's mic, and none lets the two mics know about each other.
@@ -107,7 +109,7 @@ For each mic the app then knows three numbers: your voice level, the bleed level
 | 6 to 15 dB | Tight | Threshold, plus position and gain changes, plus the partner-aware gate |
 | Under 6 dB | A gate cannot separate you | Move or change the mic, or use push-to-talk |
 
-These bands are my starting guesses and need tuning against real recordings.
+These bands are my starting guesses and need tuning against real recordings. Update: a simulation run for the detailed plan moved them to 18, 8 and -3 dB and changed how separation is measured. See [`docs/plan/appendix-b-simulation.md`](docs/plan/appendix-b-simulation.md).
 
 What the app would suggest, depending on what it measured:
 
@@ -132,9 +134,9 @@ The gate is the couples feature. Each PC sends the other its current mic loudnes
 
 Details that matter:
 
-- **Short delay on purpose.** Her level report can arrive a few milliseconds after her voice reaches your mic, so the app holds your mic back by 10 to 20 ms to decide first. Target: under about 50 ms added in total.
+- **Short delay on purpose.** Her level report can arrive a few milliseconds after her voice reaches your mic, so the app holds your mic back by 10 to 20 ms to decide first. Target: 90 ms or less added in total. (The first estimate of 50 ms left out the noise suppressor and the virtual cable.)
 - **Fail-safe.** If the link to the other PC drops, the gate falls back to the fixed threshold from calibration. Your mic never gets stuck muted.
-- **Only loudness numbers cross the network** during play, not audio. Audio snippets are exchanged only during the calibration test, stay on your home network, and are not saved.
+- **Only loudness numbers cross the network**, during the calibration test as well as during play. No audio leaves either PC. (An earlier version of this plan exchanged short audio snippets during calibration. That turned out to be unnecessary.)
 - **Discord's own processing goes off** (noise suppression, automatic gain, automatic sensitivity) so the two do not fight.
 
 ### Level 3: Cancellation
@@ -251,7 +253,7 @@ Not checked: issue trackers and current star counts, since the GitHub API was no
 | **3. Mic chain** | Virtual mic through VB-CABLE, gain, noise suppression, partner-aware gate, settings filled in from calibration | Medium | Sonar's mic section is switched off and shouting no longer leaks |
 | **4. Optional** | Cancellation, own signed driver, installer polish | Large, open-ended | Decided after phase 3 |
 
-Phase 0 decides a lot. If your separation is already above 15 dB, phase 1 is likely the whole fix and phase 3 becomes a nice-to-have.
+Phase 0 decides a lot. If your separation is already very large, phase 1 may be the whole fix and phase 3 becomes a nice-to-have. The later simulation suggests that a plain threshold still lets short loud moments through even at 18 dB, so the detailed plan reorders the work: the measuring tool first, then the mic chain without a window to prove it in a real call, then the full app.
 
 Phase 0 in practice: the routine is silence, you talk, she talks, both talk. She runs it twice, once per mic, so we get numbers for all three mics. The script analyses the recordings on your own PCs and prints the levels, so no voice recordings leave the house or land in the repo. You paste the numbers back and we tune the plan to them.
 
@@ -265,7 +267,7 @@ Phase 0 in practice: the routine is silence, you talk, she talks, both talk. She
 
 ## Next step
 
-No questions are open. The next step is phase 0, on your go-ahead.
+No questions for you are open. Technical questions that only your two PCs can answer are listed with defaults in [`docs/plan/09-decisions.md`](docs/plan/09-decisions.md). The next step is milestone M0 in [`docs/plan/06-milestones.md`](docs/plan/06-milestones.md), on your go-ahead.
 
 ## Sources
 

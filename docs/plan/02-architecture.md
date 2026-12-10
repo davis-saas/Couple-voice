@@ -25,7 +25,8 @@ Couple-voice/
 │  ├─ cv-net/              identity, discovery, pairing, transport
 │  ├─ cv-audio/            audio backend trait, Windows backend, test backends
 │  ├─ cv-app/              app logic without any interface toolkit
-│  └─ cv-probe/            command-line tool
+│  ├─ cv-probe/            command-line tool
+│  └─ cv-rig/              test rig: two virtual PCs in one process (not shipped)
 ├─ app/
 │  ├─ package.json  vite.config.ts  tsconfig.json  index.html
 │  ├─ src/                 React interface
@@ -34,7 +35,7 @@ Couple-voice/
 ├─ testdata/
 │  └─ traces/              real traces from the user's PCs (no audio)
 ├─ docs/
-│  ├─ plan/                this plan
+│  ├─ plan/                this plan; `reference/` holds the design simulation and a test vector
 │  └─ validation/          results of hardware checks
 └─ .github/workflows/      ci.yml, release.yml
 ```
@@ -43,18 +44,23 @@ Couple-voice/
 
 | Crate | Does | May depend on | Builds on |
 |---|---|---|---|
-| `cv-core` | Levels, filters, statistics, noise suppression wrapper, calibration analysis, advice rules, gate, partner envelope, drift buffer, engine, level report and control message types, profile and trace formats | `nnnoiseless`, `serde`, `serde_json`, `thiserror` | All |
-| `cv-sim` | Signal generator, room model, network model, clock model, scenario runner, metrics | `cv-core` | All |
-| `cv-net` | Identity, mDNS discovery, QUIC transport, pairing, trust store | `cv-core`, `quinn`, `rustls`, `rcgen`, `mdns-sd`, `tokio`, `sha2`, `rand`, `bytes` | All |
+| `cv-core` | Levels, filters, statistics, noise suppression wrapper, calibration analysis, advice rules, gate, partner envelope, drift buffer, engine, level report and control message types, profile and trace formats, the clock trait | `nnnoiseless`, `rtrb`, `serde`, `serde_json`, `thiserror` | All |
+| `cv-sim` | Signal generator, room model, two-PC world, network model, clock model, scenario runner, metrics | `cv-core` | All |
+| `cv-net` | Identity, mDNS discovery, QUIC transport, pairing, trust store, peer manager | `cv-core`, `quinn`, `rustls`, `rcgen`, `mdns-sd`, `tokio`, `sha2`, `rand`, `bytes`, `rtrb`, `serde`, `serde_json`, `thiserror`, `tracing` | All |
 | `cv-audio` | `AudioBackend` trait; `CpalBackend` (Windows); `FileBackend` and `SimBackend` (all); frame assembly, downmix, resampling; Windows input volume | `cv-core`, `rtrb`, `rubato`, `hound`; on Windows also `cpal`, `windows`, `windows-core` | All (Windows backend only on Windows) |
-| `cv-app` | Controller, app state, calibration orchestration, profiles, config, diagnostics, engine runner | `cv-core`, `cv-net`, `cv-audio`, `tokio`, `serde`, `tracing`, `ts-rs` | All |
-| `cv-probe` | Command-line front end to the same code | `cv-core`, `cv-net`, `cv-audio`, `cv-app`, `clap`, `anyhow` | All |
+| `cv-app` | Controller, app state, calibration orchestration, profiles, config, diagnostics, engine runner | `cv-core`, `cv-net`, `cv-audio`, `rtrb`, `tokio`, `serde`, `serde_json`, `thiserror`, `tracing`, `tracing-subscriber`, `directories`, `ts-rs` | All |
+| `cv-probe` | Command-line front end to the same code. A library (`src/lib.rs`, all commands) plus a thin binary (`src/main.rs`), so tests can run two copies in one process | `cv-core`, `cv-net`, `cv-audio`, `cv-app`, `tokio`, `clap`, `anyhow` | All |
+| `cv-rig` | Test rig, `publish = false`: one simulated sound card, one modelled room, two controllers, virtual users. Holds the two-PC tests of `cv-app` | `cv-app`, `cv-audio`, `cv-net`, `cv-sim`, `tokio`, `tempfile` | All |
 | `couple-voice` (`app/src-tauri`) | Window, tray, commands and events to the interface | `cv-app`, `tauri` and plugins | Windows (CI). Not in the default workspace members |
 
 Rules:
 
 - `cv-core` and `cv-sim` have no threads, no I/O except reading and writing files given by path,
-  and no wall clock. Time is a `u64` of microseconds passed in by the caller.
+  and no wall clock. Time is a `u64` of microseconds passed in by the caller. The one exception is
+  `cv_core::clock::MonotonicClock`, the clock the app hands to everything else (section 8).
+- Test code may use more: `cv-app` takes `cv-sim` and `cv-probe` takes `cv-rig` as a
+  dev-dependency; every crate may use `proptest`, `assert_no_alloc` and `tempfile` in tests, and
+  `tokio` with `test-util`.
 - `cv-audio` must not depend on `cv-net`. This keeps it type-checkable for Windows from Linux
   (see appendix A).
 - `unsafe` is allowed only in `cv-audio/src/windows/`. Every other crate has
@@ -82,7 +88,7 @@ probes of appendix A. Use these or newer patch releases. A new dependency needs 
 | `sha2` | 0.10 | 0.11 exists; the probe used 0.10 |
 | `tokio` | 1.54 | `rt-multi-thread, macros, time, sync, net, io-util` |
 | `bytes` | 1.12 | |
-| `rand` | 0.10 | |
+| `rand` | 0.10 | Nonces and session names only. Its API changed in 0.9 and again in 0.10: read the crate source before use |
 | `serde`, `serde_json` | 1.0 | |
 | `thiserror` | 2.0 | Libraries |
 | `anyhow` | 1.0 | Binaries only |
@@ -99,6 +105,7 @@ probes of appendix A. Use these or newer patch releases. A new dependency needs 
 | `tauri-plugin-dialog` | 2.9 | |
 | `proptest` | 1.12 | Dev |
 | `assert_no_alloc` | 1.1 | Dev. Proves the real-time path does not allocate |
+| `tempfile` | 3.27 | Dev. Data folders for tests |
 | `criterion` | 0.8 | Dev, optional |
 
 Front end: use the versions that the official Vite `react-ts` template installs on the day M0 is
@@ -240,6 +247,10 @@ pub const FRAME: usize = 480;                 // 10 ms
 pub type Frame = [f32; FRAME];
 pub type Micros = u64;                        // monotonic, origin chosen by the caller
 
+pub trait Clock: Send + Sync + 'static { fn now(&self) -> Micros; }
+pub struct MonotonicClock { /* std::time::Instant taken at creation */ }   // the app's clock
+pub struct ManualClock { /* AtomicU64 */ }                                  // tests: set(), advance()
+
 pub trait NoiseSuppressor: Send {
     /// Returns the voice probability, 0.0 to 1.0.
     fn process(&mut self, input: &Frame, output: &mut Frame) -> f32;
@@ -264,6 +275,12 @@ pub struct FrameOutcome { pub report: LevelReport, pub telemetry: Telemetry, pub
 
 `EngineParams`, `LevelReport`, `Telemetry`, `Profile` and the analysis functions are specified in
 `03-dsp-spec.md`. Control messages are specified in `04-network-protocol.md`.
+
+**One clock per process.** The audio backend stamps captured frames with it, the network layer
+stamps arriving level reports with it, and the controller uses it for every duration that is
+compared with audio (calibration steps, the call check). The app creates one `MonotonicClock` and
+passes it to all three. Tests pass a `ManualClock` that the simulated sound card advances. Mixing
+two clocks would break the partner envelope, which compares report arrival times with frame times.
 
 ### `cv-audio`
 
@@ -309,10 +326,59 @@ Windows backend notes:
 - `volume` and `set_volume_scalar` open the endpoint on the calling thread for each call
   (`CoInitializeEx`, `GetDevice`, `Activate`). No COM object is stored or sent across threads.
 - The frame assembler collects samples into 480-sample frames and calls `on_frame` once per
-  complete frame. `now` is read from the monotonic clock when the frame completes.
+  complete frame. `now` is read from the backend's clock when the frame completes.
+  `CpalBackend::new(clock: Arc<dyn Clock>)` takes the app's clock.
 
-`FileBackend` plays WAV files as capture devices and writes render output to WAV, at real-time or
-as fast as possible. `SimBackend` is driven by `cv-sim`. Both exist on all platforms.
+Test backends, on all platforms:
+
+```rust
+pub enum Pace { RealTime, Fast }      // Fast: as quickly as the processor allows
+
+/// WAV files as capture devices; render output is written to WAV files.
+pub struct FileBackend { /* ... */ }
+impl FileBackend {
+    pub fn new(inputs: Vec<(String, PathBuf)>, render_dir: PathBuf, clock: Arc<ManualClock>, pace: Pace) -> Arc<FileBackend>;
+}
+
+/// A virtual sound card. One instance can hold the devices of two virtual PCs.
+pub type SimSource = Box<dyn FnMut(Micros, &mut Frame) + Send>;
+pub struct SimBackend { /* ... */ }
+impl SimBackend {
+    pub fn new(clock: Arc<ManualClock>, pace: Pace) -> Arc<SimBackend>;
+    pub fn add_input(&self, id: &str, name: &str, source: SimSource);
+    pub fn add_output(&self, id: &str, name: &str);
+    pub fn remove_device(&self, id: &str);     // open streams receive on_error(DeviceGone)
+    pub fn restore_device(&self, id: &str);
+    // added in M7-T1:
+    pub fn rendered(&self, output_id: &str) -> Vec<f32>;        // what the device has played, last 60 s
+    pub fn set_render_ppm(&self, output_id: &str, ppm: f64);    // render clock offset against capture
+    pub fn route(&self, from_output: &str, to: RouteTo, delay_ms: u32, gain_db: f32);
+}
+pub enum RouteTo { Input(String), Loopback(String) }   // a capture device, or what loopback hears on an output
+```
+
+How `SimBackend` runs: one thread per instance. Each tick it advances the `ManualClock` by
+10 000 µs, then, in order of device ID, asks every open input's source for one frame and hands it
+to that stream's sink, then lets every open render stream fill its next 480 samples (479 or 481
+now and then when a ppm offset is set). `route` sends what an output played, delayed and scaled,
+either into an input's next frames (the virtual cable, for the latency test) or to the loopback of
+another output (a stand-in for Discord, for the call check). Each input has a
+volume in memory (range -34.5 to 0 dB, start -6 dB, steps of 0.5 dB); changing it scales the
+source's samples by the same number of dB, so tests can check that a volume change is followed.
+
+The sources are plain closures, so `cv-audio` does not depend on `cv-sim`. Tests take the closures
+from `cv_sim::duplex` (two microphones in one modelled room) or write their own.
+
+`Pace::RealTime`: tick `k` is due `k · 10 ms` after the start, on the system's monotonic clock,
+and the thread sleeps until a tick is due. When it wakes late (a busy machine, or a system timer
+that is coarser than 10 ms) it runs the late tick at once, but never more than two ticks without a
+sleep of at least 5 ms between them. Simulated time then keeps up with real time on average, and
+a report always has real time to cross the socket before the frame that needs it. `FileBackend`
+paces its frames the same way.
+
+`Pace::Fast` is only for tests without a network link: over a real socket a report needs real time
+to arrive, and at `Fast` pace that would look like a link that is seconds late. See
+`07-testing-and-validation.md` section 2.
 
 ### `cv-net`
 
@@ -353,8 +419,45 @@ impl Link {
     pub fn close(&self, reason: &str);
 }
 
-pub async fn pair(link: &Link) -> Result<PairingCode, NetError>;   // runs the exchange, returns the 6 digits
+pub struct PairingSession { /* ... */ }
+impl PairingSession {
+    pub fn code(&self) -> &str;                               // six digits
+    /// Sends this side's answer and waits for the other's. `Ok(true)` when both accepted.
+    pub async fn confirm(self, accept: bool) -> Result<bool, NetError>;
+}
+pub async fn pair_initiator(link: &Link) -> Result<PairingSession, NetError>;
+pub async fn pair_responder(link: &Link) -> Result<PairingSession, NetError>;
+
+/// One task that owns the node, the trust store, discovery and at most one link.
+pub struct PeerConfig {
+    pub identity: Identity, pub trust_path: PathBuf, pub name: String,
+    pub port: u16, pub enable_discovery: bool, pub clock: Arc<dyn Clock>,
+}
+pub enum PeerCommand {
+    Connect(Target),               // Target::Instance(id) or Target::Addr(SocketAddr)
+    Disconnect, PairAnswer(bool), Forget(String), Send(ControlMsg), SetHello(HelloInfo),
+}
+pub enum PeerEvent {
+    Discovered(Vec<PeerAd>), Connecting { target: String },
+    PairingCode { peer_name: String, code: String }, PairingProgress { i_accepted: bool, they_accepted: bool },
+    Connected { partner: HelloInfo }, Control(ControlMsg),
+    Disconnected { reason: CloseReason, will_retry: bool },
+}
+pub struct PeerManager;
+impl PeerManager {
+    pub async fn start(config: PeerConfig) -> Result<(PeerHandle, mpsc::Receiver<PeerEvent>), NetError>;
+}
+impl PeerHandle {                                             // Clone
+    pub fn send(&self, command: PeerCommand);
+    pub fn local_port(&self) -> u16;
+    pub fn stats(&self) -> Option<LinkStats>;
+    pub fn report_sender(&self) -> ReportSender;              // ReportSender::send(&LevelReport) never blocks
+    /// Reports from a trusted partner are stamped with `clock.now()` on arrival and pushed here.
+    pub fn set_report_sink(&self, sink: rtrb::Producer<(Micros, LevelReport)>);
+}
 ```
+
+`cv-app` and `cv-probe` talk to the network only through `PeerHandle` and `PeerEvent`.
 
 ### `cv-app`
 
@@ -366,11 +469,15 @@ pub trait UiSink: Send + Sync + 'static {
 }
 pub struct AppDeps {
     pub audio: Arc<dyn AudioBackend>,
+    pub clock: Arc<dyn Clock>,               // the same clock the audio backend was built with
     pub data_dir: PathBuf,
     pub ui: Arc<dyn UiSink>,
-    pub port: u16,
+    pub port: u16,                           // 0 in tests: any free port
     pub enable_discovery: bool,
+    pub cal_timing: CalTiming,               // step lengths; the default is the DSP spec's table
+    pub noise_suppressor: NsFactory,         // `Rnnoise` in the app; tests pass `DelayOnly`
 }
+pub type NsFactory = Arc<dyn Fn() -> Box<dyn NoiseSuppressor> + Send + Sync>;
 pub struct App;
 impl App { pub async fn start(deps: AppDeps) -> Result<AppHandle, AppError>; }
 impl AppHandle {
@@ -388,7 +495,7 @@ Data folder: `%APPDATA%\CoupleVoice\` (from `directories::ProjectDirs::from("", 
 
 | File | Content |
 |---|---|
-| `identity.json` | Certificate and private key (DER, base64). Created on first run. Never leaves the PC |
+| `identity.json` | Certificate and private key (DER, as hexadecimal text). Created on first run. Never leaves the PC |
 | `config.json` | Display name, chosen devices, mode, gate preset and overrides, window options. `schema: 1` |
 | `peers.json` | Trusted partners: instance ID, name, fingerprint, last address |
 | `profiles/<my-mic>__<peer>__<peer-mic>.json` | One calibration result. Names are 8-character hashes |

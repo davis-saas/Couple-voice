@@ -23,7 +23,8 @@ statistics, and control messages. Never audio.
 ## 2. Identity
 
 - Created on first run with `rcgen::generate_simple_self_signed(["couple-voice.local"])`.
-- Stored in `identity.json` as base64 DER of the certificate and the PKCS#8 private key.
+- Stored in `identity.json` as the DER bytes of the certificate and of the PKCS#8 private key, each
+  written as lower-case hexadecimal text. No extra encoding crate is needed.
 - `fingerprint` = SHA-256 of the certificate DER, 32 bytes.
 - `instance_id` = the first 16 hexadecimal characters of the fingerprint.
 
@@ -156,6 +157,29 @@ Timing: the countdown starts when the message arrives. The few milliseconds of n
 covered by the 300 ms that the analysis trims from each end of a step. If no `cal_step_result`
 arrives within `duration_ms + 5 s`, the step fails with `CAL_TIMEOUT`.
 
+`text_id` names the text the talker reads. Version 1 has one text set, so it is always 1
+(`05-app-and-ui-spec.md` section 5, Calibrate). `steps`, `duration_ms` and `countdown_ms` come from
+the host's `CalTiming`; the guest uses what the message says.
+
+### 5.4 Call check messages
+
+The call check (DSP spec 7) has two rounds. In each round one person talks and that person's PC
+listens to its own Discord playback. `session` is a random 8-character string.
+
+| `t` | Direction | Fields | Meaning |
+|---|---|---|---|
+| `check_start` | Host → guest | `session`, `talk_ms` (8000), `countdown_ms` (3000) | Ask to begin. The guest's app asks its user |
+| `check_ready` | Guest → host | `session`, `ok`, `reason` if not ok | The guest's user accepted, or refused (`declined`, `busy`, `no_mic`) |
+| `check_round` | Host → guest | `session`, `talker`: `host` or `guest`, `starts_in_ms`, `duration_ms` | Both start the countdown now |
+| `check_result` | Talker → other | `session`, `talker`, `result`: `{ outcome: "pass" \| "fail" \| "no_speech", echo_level_db, echo_delay_ms }` | Sent by the round's talker when its analysis is done. The two numbers are null unless the outcome is `fail` |
+| `check_abort` | Both | `session`, `reason` | Either user cancelled, or the link dropped |
+
+Flow: `check_start`, `check_ready`; `check_round` with `talker: host`, then `check_result` from the
+host; `check_round` with `talker: guest`, then `check_result` from the guest. Both PCs then show
+both results. If no `check_result` arrives within `duration_ms + 5 s`, the check ends with
+`CHECK_TIMEOUT`. A round that ended in `no_speech` can be repeated by sending its `check_round`
+again.
+
 ## 6. Level reports
 
 One datagram per 10 ms frame in each direction while the sender's mode is `monitor` or `process`.
@@ -184,9 +208,9 @@ Format in `03-dsp-spec.md`, section 4.6.
 
 - The private key is stored unencrypted in the user's profile folder. Anyone who can read that
   folder can impersonate this copy to the partner. This is stated in `SECURITY.md`.
-- A trusted peer can send level reports and calibration requests. It cannot change settings on
-  this PC, start or stop streams, or read anything else. Calibration always needs the local user
-  to accept.
+- A trusted peer can send level reports, calibration requests and call check requests. It cannot
+  change settings on this PC, start or stop streams, or read anything else. A calibration and a
+  call check always need the local user to accept first.
 - The listener is bound to all interfaces. Untrusted connections can only complete the handshake
   and attempt pairing, which needs the local user's confirmation. After 3 failed pairings from the
   same address within a minute, further attempts from it are refused for 5 minutes.
