@@ -1,7 +1,8 @@
 # 09. Decisions and open questions
 
 Add an entry whenever a specification changes, a dependency is added, or a threshold moves. Never
-edit an old entry; add a new one that replaces it and say which.
+edit an old entry; add a new one that replaces it and say which. The old entry only gets a line
+"Replaced by".
 
 Entry format:
 
@@ -82,6 +83,7 @@ Why: simulation. A static gate still passed 4% of bleed-only frames at 18.7 dB s
 partner-aware gate kept 92% of all own-speech energy at -3.3 dB and 82% at -6.3 dB.
 Replaces: the 15 and 6 dB guesses in `PLAN.md`.
 Revisit: after H0b with real traces.
+Replaced by: D30. The numbers above came from a model run with a mistake in it.
 
 ### D12. Clock drift handled by dropping or inserting silent frames
 Decision: the output queue of the DSP specification section 5.
@@ -184,6 +186,89 @@ Why: tried in the planning simulation (appendix B). It helps only when coupling 
 stronger, the passed speech energy barely changes, and it adds a rule and a parameter.
 Revisit: M11, if H0b shows coupling that strong after the user followed the placement advice.
 
+## Decisions made after the independent review (2026-12-17)
+
+Two reviewers read the plan cold, as an agent starting work would, and reported 48 findings. The
+entries below record the ones that changed a specification.
+
+### D30. The verdict uses two numbers; limits 10, 12 and 2 dB
+Decision: `excellent` when `sep_worst` is 10 dB or more; otherwise `good` from `sep_typ` 12 dB,
+`workable` from 2 dB, `poor` below (DSP specification section 3.7). The interface shows `sep_typ`
+as "Separation".
+Why: the design model had a mistake (appendix B, "A correction"). Corrected, a plain threshold let
+no bleed-only frame through from `sep_worst` 9.7 dB and 1.7% at 8.7 dB. The partner-aware gate
+does not depend on the worst case: it kept 99.4% of own-speech energy at `sep_typ` 12.1 dB and
+92.0% at 2.1 dB, where `sep_worst` was -1.3 and -11.3 dB. One number cannot describe both gates,
+and a negative "separation" labelled as workable would confuse the user.
+Rejected: keeping one number with limits 10, -2 and -12 dB.
+Replaces: D11.
+Revisit: after H0b with real traces.
+
+### D31. Calibration pairs a frame with the envelope one wait time later
+Decision: DSP specification sections 3.4 and 3.5. Each PC keeps the partner envelope `E` and the
+newest report level `r` per frame. The lag is estimated first, per listener step, from `L_det`
+and `r`; the coupling uses `E` shifted by the wait time that follows from the lag. The lag of a
+calibration is the larger of its two steps' lags.
+Why: the gate decides on a frame after waiting, so the coupling must be measured the same way. On
+a 15 ± 10 ms link the unshifted pairing measured coupling 1.9 dB too high in the model, which cost
+4 points of the user's speech energy during overlap; on a 60 ± 20 ms link it was 6.7 dB and 35
+points. The median of two lags could be half a frame.
+Rejected: pairing at the frame's own time (simpler, but wrong on slower links).
+
+### D32. The first noise-suppressor frame on a thread may allocate
+Decision: accepted and documented (architecture section 7). Tests process one warm-up frame
+before the no-allocation block.
+Why: `nnnoiseless` 0.5.2 keeps its FFT plan in thread-local storage through `easyfft`. It cannot
+be prepared from another thread, and the allocation happens once, in a stream's first callback.
+Rejected: another FFT or a patched crate (a fork to maintain for one allocation at stream start).
+
+### D33. Either side may dial at start and on discovery; `hello` says whether the sender trusts
+Decision: `04-network-protocol.md` sections 4 and 5.1. After a drop, the copy with the smaller ID
+redials. `bye` has a reason, and Disconnect means "stay disconnected".
+Why: with only the smaller ID dialling, a restarted copy with the larger ID and a new address
+could never return, and nothing said who connects when the app starts. Without the flag, a side
+that had removed its partner waited for a pairing the other side never began.
+
+### D34. "Enough speech" is a share of the step
+Decision: at least 30% of a talker step must be active speech (3.0 s of the 10 s step, 1.8 s of
+the 6 s step); a listener step needs talk frames in 20% of its frames.
+Why: tests use shorter steps than the app, and fixed limits in seconds would fail there. In the
+model a 6-second step holds at least 2.2 s of speech, so the old 2.0 s limit for the loud step
+was also too close for real users.
+
+### D35. `AppState` carries everything that `cv-probe` and the tests show
+Decision: both complete profile halves, the parameters now in the engine (`chain.effective`), all
+session counters, the bound port and the data folder (`05` section 2.1).
+Why: `cv-probe` has no logic of its own (D24), and the rig can only observe state and notices.
+The reports and several tests needed numbers that the first state shape did not hold.
+
+### D36. One running copy per data folder
+Decision: an exclusive lock on `instance.lock`, taken with `std::fs::File::try_lock`. A second
+copy stops with `ALREADY_RUNNING`.
+Why: the app and `cv-probe` share the data folder and the identity. Two copies at once would
+mean two links with one identity and two streams into the cable. The lock is released by the
+system when the process ends, so a crash leaves nothing behind. Checked during planning: the call
+exists and behaves this way in Rust 1.97.
+Rejected: a lock file that is created and deleted (stale after a crash); a guard port.
+
+### D37. Dates are UTC and logging rotation is our own
+Decision: `cv_core::util::utc_iso` and `utc_compact`; a small size-rotated log writer in
+`cv_app::logging`.
+Why: neither needs a new dependency. Local time would need a time zone crate.
+
+### D38. BSD-1-Clause joins the licence allow-list
+Why: it is the licence of `assert_no_alloc`, a test-only crate that is not shipped. It is a
+permissive licence.
+
+### D39. The pairing logic is written against a small trait
+Decision: `ControlChannel` (architecture section 8).
+Why: its time-out test runs on paused time, which must not be mixed with a real socket (D23).
+
+### D40. No advice from `late_raises` in version 1
+Decision: the counter is reported, nothing more.
+Why: the sentence that promised advice had no rule, no text and no task. `A-LINK-SLOW` already
+covers a slow link at calibration time.
+
 ## Open questions
 
 Each has a default so work is never blocked.
@@ -201,4 +286,6 @@ Each has a default so work is never blocked.
 | Q9 | Does TypeScript 7 work with the lint and test tools? | Use what the Vite template installs | M0-T2 |
 | Q10 | Do the WebView2 processes really exit when the window is destroyed? | Yes | H2 step 5 |
 | Q11 | The exact `targets` setting of cargo-deny 0.22, and the current major versions of the GitHub actions | Read their documentation on the day | M0-T1, M0-T4 |
-| Q12 | Do the real-time tests hold their bounds on a busy CI machine, and does `check.sh` stay under 15 minutes? | Yes | The first CI runs of M5-T2 and M5-T4 |
+| Q12 | Do the real-time tests hold their bounds on a busy CI machine, and does `check.sh` stay under 25 minutes? | Yes | The first CI runs of M5-T2 and M5-T4 |
+| Q13 | How much louder do the two users really get when excited? The model assumes 8 dB | 8 dB | H0b: loud step against normal step |
+| Q14 | Does the hand-off between a starting copy's dial and the smaller ID's redial ever leave two PCs without a link? | No; the duplicate rule settles double dials | M4-T6 tests; H2 steps 7 and 8 |

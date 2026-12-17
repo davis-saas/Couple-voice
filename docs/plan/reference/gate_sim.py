@@ -9,8 +9,15 @@ crates/cv-sim ports to Rust. Needs Python 3 and numpy only.
     python3 gate_sim.py far      # the same for weak coupling (-35 and -30 dB)
     python3 gate_sim.py sweep    # margins, coupling percentile, hold and envelope window
     python3 gate_sim.py net      # report delay, jitter and loss against the wait time W
+    python3 gate_sim.py fine     # coupling in small steps, to place the verdict limits
+    python3 gate_sim.py scen     # the acceptance scenarios of 07-testing-and-validation.md
     python3 gate_sim.py stats    # own-level spread and thresholds behind the tables
     python3 gate_sim.py export > gate_vector.json   # per-frame test vector for the Rust gate
+
+History: until 2026-12-17 the "loud" calibration scene was not louder than the normal one,
+because speech() scaled the whole signal back to level_db. That made the plain threshold look
+worse than it is. loud_db is now applied after the scaling. The talk-frame rule of the listener
+analysis was aligned with the specification at the same time.
 """
 import sys
 from collections import deque
@@ -32,7 +39,7 @@ def speech(dur, seed, level_db=-26.0, loud_db=0.0, talk_frac=0.55):
     r=np.random.default_rng(seed); n=int(dur*FS); env=np.zeros(n,np.float32); voiced=np.ones(n,bool)
     t=0.3+r.uniform(0,1.0)
     while t<dur-0.5:
-        ulen=r.uniform(0.8,4.0); ugain=r.normal(0,2.5)+loud_db
+        ulen=r.uniform(0.8,4.0); ugain=r.normal(0,2.5)
         te=min(t+ulen,dur-0.2); s=t
         while s<te:
             sl=r.uniform(0.12,0.28); g=ugain+r.normal(0,3.5)
@@ -56,7 +63,7 @@ def speech(dur, seed, level_db=-26.0, loud_db=0.0, talk_frac=0.55):
     nz=r.normal(0,1,n).astype(np.float32)
     x=env*np.where(voiced,car,nz)
     act_env=env.reshape(-1,FR).max(axis=1)
-    x*= 10**(level_db/20)/np.sqrt(np.mean(x[env>0.05]**2)+1e-12)*1.0
+    x*= 10**((level_db+loud_db)/20)/np.sqrt(np.mean(x[env>0.05]**2)+1e-12)   # loud_db after the scaling, so it survives
     return x.astype(np.float32), act_env
 
 
@@ -171,7 +178,7 @@ def evaluate(w, W_ms=20, net_ms=8.0, jit_ms=3.0, loss=0.0, M_open=4.0, M_keep=2.
     deltas=[]; bl={}
     for name in ('a_norm','a_loud'):
         LA,LB=w[name]; rep,arr=reports(LA,r,net_ms,jit_ms,loss); E=envelope(rep,arr,len(LB),W_fr,H_fr=H_fr)
-        talk=E>=max(N90+10, pct(LA,95)-25)
+        talk=E>=max(pct(E,95)-25, -70.0)
         valid=talk&(LB>=N90+6)
         deltas.append((LB-E)[valid]); bl[name]=LB[talk]
     d=np.concatenate(deltas)
@@ -268,12 +275,48 @@ def show_stats(couplings=(-25,-18,-12,-8), seeds=(0,1)):
                   f" {o['own_p50']-o['own_p10']:7.1f} {o['own_p50']-o['own_peak_p10']:12.1f} | {o['b95']:9.1f} {o['t_noise']:7.1f} {o['t_static']:8.1f} |"
                   f" {o['C_p50']:5.1f} {o['C_hi']:5.1f} {o['C_hi']-o['C_p50']:6.1f}", flush=True)
 
+def show_fine(couplings=(-35,-32,-30,-29,-28,-27,-26,-25,-24,-22,-20,-18,-16,-15,-14,-13,-12,-10,-9,-8,-7,-6,-5), seeds=(0,1)):
+    print("coupl | sepW  sepT | t_stat window | static: leak%  solo%  allE% | partner: leak%  solo%   dt%  dtE%  allE%")
+    for c in couplings:
+        rows=[]
+        for s in seeds:
+            o=evaluate(make_world(c,s))
+            rows.append((o['sep_worst'],o['sep_typ'],o['t_static'],(o['own_peak_p10']-3)-(o['b95']+3))+o['res']['static']+o['res']['partner'])
+        v=np.mean(np.array(rows),axis=0)
+        print(f"{c:5.0f} | {v[0]:5.1f} {v[1]:5.1f} | {v[2]:6.1f} {v[3]:6.1f} | {v[4]:13.2f} {v[6]:6.1f} {v[9]:6.1f} |"
+              f" {v[10]:14.2f} {v[12]:6.1f} {v[13]:5.1f} {v[14]:5.1f} {v[15]:6.1f}", flush=True)
+
+
+def show_scenarios(seeds=(0,1,2)):
+    """Reference values for the scenario table in 07-testing-and-validation.md section 3."""
+    S=[('S1',-25,'partner',{}),('S2',-18,'partner',{}),('S3',-12,'partner',{}),('S4',-8,'partner',{}),
+       ('S5 relaxed',-12,'partner',dict(chi_q=90,M_open=2,M_keep=0)),
+       ('balanced',-12,'partner',dict(chi_q=95,M_open=3,M_keep=1)),
+       ('S6 loss 5%',-12,'partner',dict(loss=0.05)),
+       ('S7 15+-10 W30',-12,'partner',dict(net_ms=15,jit_ms=10,loss=0.02,W_ms=30)),
+       ('S8 static',-18,'static',{}),
+       ('S11 60+-20 W60',-12,'partner',dict(net_ms=60,jit_ms=20,W_ms=60))]
+    worlds={}
+    print(f"scenario        coupl | C_hi  | leak%fr         | own energy: all%          overlap%        (mean of seeds {list(seeds)}; worst seed in brackets)")
+    for tag,c,mode,kw in S:
+        if c not in worlds: worlds[c]=[make_world(c,s) for s in seeds]
+        rows=[]; chi=[]
+        for w in worlds[c]:
+            o=evaluate(w,**kw); rows.append(o['res'][mode]); chi.append(o['C_hi'])
+        a=np.array(rows); v=a.mean(axis=0)
+        print(f"{tag:15s} {c:5.0f} | {np.mean(chi):5.1f} | {v[0]:5.2f} [{a[:,0].max():5.2f}] | {v[5]:6.1f} [{a[:,5].min():5.1f}]  {v[4]:6.1f} [{a[:,4].min():5.1f}]", flush=True)
+
+
 if __name__=='__main__':
     which=sys.argv[1] if len(sys.argv)>1 else 'base'
     if which=='export':
         export_vector(); sys.exit(0)
     if which=='stats':
         show_stats(); sys.exit(0)
+    if which=='fine':
+        show_fine(); sys.exit(0)
+    if which=='scen':
+        show_scenarios(); sys.exit(0)
     print(HDR)
     if which=='base':
         for c in (-25,-18,-12,-8,-5): show(c,[('base',{})])
@@ -291,5 +334,5 @@ if __name__=='__main__':
         V=[('base',{}),('lan W10',dict(net_ms=2,jit_ms=1,W_ms=10)),('loss5%',dict(loss=0.05)),
            ('wifi 15+-10 W20',dict(net_ms=15,jit_ms=10,loss=0.02,W_ms=20)),('wifi 15+-10 W30',dict(net_ms=15,jit_ms=10,loss=0.02,W_ms=30)),
            ('bad 30+-15 W20',dict(net_ms=30,jit_ms=15,loss=0.05,W_ms=20)),('bad 30+-15 W40',dict(net_ms=30,jit_ms=15,loss=0.05,W_ms=40)),
-           ('late 60+-20 W20',dict(net_ms=60,jit_ms=20,W_ms=20))]
+           ('late 60+-20 W20',dict(net_ms=60,jit_ms=20,W_ms=20)),('late 60+-20 W60',dict(net_ms=60,jit_ms=20,W_ms=60))]
         for c in (-12,): show(c,V)

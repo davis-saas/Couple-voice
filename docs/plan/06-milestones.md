@@ -8,7 +8,8 @@ How to read a task:
 - **Files**: what to create or change. Paths are from the repository root.
 - **Do**: the steps.
 - **Done when**: checks that must all pass. "Check passes" means `./scripts/check.sh` exits 0.
-  Every task also needs the CI run for its last commit to be green on both jobs.
+  From M0-T4 on, every task also needs the CI run for its last commit to be green on both jobs.
+  Before M0-T4 there is no CI.
 
 One task is sized for one agent session. Finish it completely, update `STATUS.md`, commit, push.
 
@@ -30,8 +31,9 @@ M0 ─► M1 ─┬─► M2 ─► H0a
 
 Safe to run in parallel, because they touch different crates:
 
-- M2, M3 and M4 after M1. M4-T2 is the one M4 task inside `cv-core`: finish it before M3 starts
-  there, or give it to the agent that does M3.
+- M2, M3 and M4 after M1. M4-T2 is the one M4 task inside `cv-core` and needs the types of
+  M3-T3: the agent that does M3 does it right after M3-T3. M4-T1 and M4-T5 can start at once;
+  M4-T3, M4-T4 and M4-T6 wait for M4-T2.
 - M6-T1 to M6-T6 alongside M4 and M5. M6-T5 adds a file to `cv-probe`: do not run it while M5-T5
   is in progress.
 - The front-end tasks M8-T4 to M8-T7 alongside M9-T1.
@@ -61,8 +63,9 @@ Goal: an empty but complete project. Every later task only adds code.
      one placeholder test.
   3. `cv-probe`: `clap` with `--version` only.
   4. `LICENSE`: MIT, copyright "Couple Voice contributors".
-  5. `deny.toml`: allow MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0,
-     MPL-2.0, CC0-1.0, OpenSSL; deny everything else. Add exceptions only with a decisions entry.
+  5. `deny.toml`: allow MIT, Apache-2.0, BSD-1-Clause, BSD-2-Clause, BSD-3-Clause, ISC, Zlib,
+     Unicode-3.0, MPL-2.0, CC0-1.0, OpenSSL; deny everything else. (BSD-1-Clause is the licence of
+     the test crate `assert_no_alloc`.) Add exceptions only with a decisions entry.
      Limit the check to the target that ships (`x86_64-pc-windows-msvc`) with the `targets`
      setting; take its exact form from the cargo-deny documentation for the installed version.
   6. `rustfmt.toml`: `max_width = 110`.
@@ -171,12 +174,18 @@ Goal: the measuring half of the signal path, fully tested.
   5. `clock::{Clock, MonotonicClock, ManualClock}` as in the architecture contract.
   6. `util::hex_encode`, `util::hex_decode`, and `util::id_hash(&str) -> String` (FNV-1a, 32 bits,
      8 lower-case hexadecimal characters).
+  7. `util::utc_iso(secs: u64) -> String` and `util::utc_compact(secs: u64) -> String`: seconds
+     since 1970 as `2026-12-14T19:02:00Z` and `20261214-190200`, computed by hand (days to
+     year, month, day). No date crate.
 - **Done when**: tests cover the level vectors of spec section 10; percentile matches
   `[1,2,3,4] → p50 = 2.5, p25 = 1.75`; empty input returns `NaN` and is documented; a `proptest`
   shows `rms_db` rises by 6.02 ± 0.01 dB when the signal is doubled; `EngineParams::default()`
   equals the table, field by field, and `clamped()` is tested at both ends of two ranges;
   `ManualClock` returns what was set and adds what was advanced; hexadecimal round trip;
-  `id_hash("abc")` is `1a47e90b` and `id_hash("")` is `811c9dc5`. Check passes.
+  `id_hash("abc")` is `1a47e90b` and `id_hash("")` is `811c9dc5`; `utc_iso` gives
+  `1970-01-01T00:00:00Z` for 0, `2000-02-29T00:00:00Z` for 951782400, `2024-02-29T00:00:00Z` for
+  1709164800 and `2026-12-14T19:02:00Z` for 1797274920, and `utc_compact(1797274920)` is
+  `20261214-190200`. Check passes.
 
 ### M1-T2 High-pass filter
 
@@ -197,25 +206,12 @@ Goal: the measuring half of the signal path, fully tested.
 - **Do**: trait `NoiseSuppressor`, `Rnnoise`, `DelayOnly` as in the architecture contract.
 - **Done when**: tests show: delay is exactly 480 samples for both (cross-correlation on a voiced
   test signal); zeros in give zeros out; white noise at -35 dBFS comes out at least 10 dB lower
-  after 2 seconds; output never contains `NaN`; `reset` makes two runs identical. Check passes.
+  after 2 seconds; output never contains `NaN`; `reset` makes two runs identical; a test with
+  `assert_no_alloc` shows that `Rnnoise::process` does not allocate from its second call on (the
+  first call on a thread allocates inside `nnnoiseless`; see architecture section 7). Check
+  passes.
 
-### M1-T4 Front end of the engine
-
-- **Needs**: M1-T2, M1-T3.
-- **Spec**: DSP spec 2.3, 2.4, 4.4 steps 2 to 5 and 10, 4.7.
-- **Files**: `crates/cv-core/src/{frontend.rs,telemetry.rs}`.
-- **Do**: `FrontEnd::new(ns: Box<dyn NoiseSuppressor>)`;
-  `process(&mut self, input: &Frame, norm_offset_db: f32) -> FrontOut` where `FrontOut` holds
-  `hp_delayed: Frame`, `ns: Frame`, `levels: FrameLevels` and the `LevelReport` for the frame.
-  This is steps 2 to 5 and 10 of the engine's frame, kept separate so that the tools of M2 and M5
-  can measure before the gate exists. The engine of M6-T3 is built on it. `telemetry.rs` holds
-  `Telemetry` and `EngineCounters` as in DSP spec 4.7; the front end fills the level fields.
-- **Done when**: tests show `prev_max_det_cdb` is the maximum of the previous 4 frames; `seq`
-  increments by one; `norm_offset_db = 6` lowers both reported levels by 6.00 dB; the clipped flag
-  is set for a frame containing ±1.0; a test with `assert_no_alloc` proves `process` does not
-  allocate. Check passes.
-
-### M1-T5 Level report encoding
+### M1-T4 Level report encoding
 
 - **Needs**: M1-T1.
 - **Spec**: DSP spec 4.6.
@@ -225,23 +221,48 @@ Goal: the measuring half of the signal path, fully tested.
   `decode` returns `None` for wrong kind, short input, empty input; extra trailing bytes are
   ignored. Check passes.
 
+### M1-T5 Front end of the engine
+
+- **Needs**: M1-T2, M1-T3, M1-T4.
+- **Spec**: DSP spec 2.3, 2.4, 4.4 steps 2 to 5 and 10, 4.7.
+- **Files**: `crates/cv-core/src/{frontend.rs,telemetry.rs}`.
+- **Do**: `FrontEnd::new(ns: Box<dyn NoiseSuppressor>)`;
+  `process(&mut self, input: &Frame, norm_offset_db: f32) -> FrontOut` where `FrontOut` holds
+  `hp_delayed: Frame`, `ns: Frame`, `levels: FrameLevels` and the `LevelReport` for the frame.
+  This is steps 2 to 5 and 10 of the engine's frame, kept separate so that the tools of M2 and M5
+  can measure before the gate exists. The engine of M6-T3 is built on it.
+  `FrameLevels { peak_db, raw_db, det_db, vad, clipped }`: `raw_db` and `det_db` are `L_raw` and
+  `L_det`, after the shift of section 2.4; `peak_db` is not shifted. `telemetry.rs` holds
+  `Telemetry` and `EngineCounters` as in DSP spec 4.7; the front end fills the level fields and
+  `norm_offset_db`, and its caller fills the rest.
+- **Done when**: tests show `prev_max_det_cdb` is the maximum of the previous 4 frames; `seq`
+  increments by one; `norm_offset_db = 6` lowers both reported levels by 6.00 dB; the clipped flag
+  is set for a frame containing ±1.0; a test with `assert_no_alloc` proves `process` does not
+  allocate, with `DelayOnly` from the first frame and with `Rnnoise` after one warm-up frame.
+  Check passes.
+
 ### M1-T6 Trace files
 
-- **Needs**: M1-T5.
+- **Needs**: M1-T4.
 - **Spec**: DSP spec 9.
 - **Files**: `crates/cv-core/src/trace.rs`.
-- **Do**: `TraceHeader`, `TraceFrame`, `TraceWriter<W: Write>`, `TraceReader<R: BufRead>`.
-  The writer buffers; it is used from a non-real-time thread only.
-- **Done when**: round-trip test of 1000 frames with reports and a marker; reader rejects a file
-  whose first line is not a `cvtrace` header with version 1; unknown header fields are ignored.
-  Check passes.
+- **Do**: `TraceHeader`, `TraceFrame`, `TraceMark`, `TraceWriter<W: Write>`,
+  `TraceReader<R: BufRead>`. The header's `params` and `profile_me`, and the payload of a
+  `profile` or `params` marker, are kept as `serde_json::Value`: the types they hold arrive in
+  later tasks. `TraceMark` has one variant per marker line of the spec. The writer buffers; it is
+  used from a non-real-time thread only.
+- **Done when**: round-trip test of 1000 frames with reports and one marker of each kind; reader
+  rejects a file whose first line is not a `cvtrace` header with version 1; unknown header fields
+  and unknown marker kinds are ignored. Check passes.
 
 ### M1-T7 Basic signal generators
 
 - **Needs**: M1-T1.
-- **Files**: `crates/cv-sim/src/{lib.rs,gen.rs,rng.rs}`.
-- **Do**: `rng::Xorshift64` (seeded, no external crate). `gen::sine(freq, amp, n)`,
-  `gen::white(amp, n, seed)`, `gen::silence(n)`, `gen::frames(&[f32]) -> impl Iterator<Item = Frame>`.
+- **Files**: `crates/cv-sim/src/{lib.rs,signal.rs,rng.rs}`.
+- **Do**: `rng::Xorshift64` (seeded, no external crate). `signal::sine(freq, amp, n)`,
+  `signal::white(amp, n, seed)`, `signal::silence(n)`,
+  `signal::frames(&[f32]) -> impl Iterator<Item = Frame>`. The module is not called `gen`,
+  because that is a reserved word in the 2024 edition.
 - **Done when**: same seed gives identical output; white noise RMS is within 0.2 dB of the
   requested value over 1 second. Check passes.
 
@@ -252,18 +273,23 @@ Goal: the measuring half of the signal path, fully tested.
   solo check paragraph); `05` section 6 (texts).
 - **Files**: `crates/cv-core/src/calib/{mod.rs,steps.rs}`, `crates/cv-core/src/advice.rs`.
 - **Do**:
-  1. `StepSeries { l_raw, l_det, peak_db, vad, e }`: vectors with one entry per frame. `e` stays
-     empty when there is no partner.
+  1. `calib::CalTiming { countdown_ms, silence_ms, normal_ms, loud_ms }` with the defaults of
+     DSP spec 3.1. `StepSeries { l_raw, l_det, peak_db, vad, e, r }`: vectors with one entry per
+     frame, holding measured levels. `e` and `r` stay empty when there is no partner.
   2. `analyse_silence(&StepSeries) -> StepResult<NoiseStats>` and
-     `analyse_talker(&StepSeries, &NoiseStats, loud: bool) -> StepResult<OwnStats>`. A `StepResult`
-     holds the statistics plus `errors` and `warnings` as codes. The 300 ms trim happens here.
+     `analyse_talker(&StepSeries, &NoiseStats, normal: Option<&OwnStats>) -> StepResult<OwnStats>`.
+     `normal` is `None` for the normal step and the normal step's result for the loud step, which
+     needs it for `CAL_LOUD_NOT_LOUDER`. The step's length is the length of the series. A
+     `StepResult` holds the statistics plus `errors` and `warnings` as codes. The 300 ms trim
+     happens here.
   3. `advice::{Advice, AdviceId, Severity, AdviceAction, AdviceContext, AdviceText}`,
      `advise_solo(&NoiseStats, &OwnStats, &AdviceContext) -> Vec<Advice>` and
      `render(&Advice) -> AdviceText` for the four rules.
 - **Why now**: the first hardware check (H0a) already prints these numbers and this advice.
 - **Done when**: table-driven tests build level series by hand and hit every row of the check
-  tables in 3.2 and 3.3, passing and failing; a series that repeats 5 frames at -30 dB and 15
-  frames at -45 dB over a -80 dB noise floor gives `p10` = -45 and `peak_p10` = -30; one test per
+  tables in 3.2 and 3.3, passing and failing; a series of 1000 frames that repeats 5 frames at
+  -30 dB and 15 frames at -45 dB over a -80 dB noise floor gives `p10` = -45 and
+  `peak_p10` = -30; one test per
   rule for the condition met and not met; `A-GAIN-LOW` is absent when `raise_db < 2`; no rendered
   text contains `{` or `NaN`. Check passes.
 
@@ -298,8 +324,9 @@ Goal: prove that capture and level measurement work on the user's real microphon
 - **Files**: `crates/cv-audio/src/{file_backend.rs,sim_backend.rs}`.
 - **Do**:
   1. `FileBackend` as in the contract. Each input WAV is a capture device. `open_render` writes a
-     mono 48 kHz WAV named after the device ID. `volume` returns a fixed value and
-     `set_volume_scalar` stores it in memory. A capture stream runs on its own thread, advances
+     mono 48 kHz WAV named after the device ID. `volume` reports a range of -34.5 to
+     0 dB in steps of 0.5 dB with the level at -6 dB; `set_volume_scalar` stores the new value
+     in memory and does not change the samples. A capture stream runs on its own thread, advances
      the `ManualClock` by 10 000 µs per frame and calls `on_frame`. In `Pace::RealTime` it is
      paced as the architecture describes for `SimBackend`.
   2. `SimBackend`, capture side: `new`, `add_input`, `add_output`, `remove_device`,
@@ -350,7 +377,7 @@ Goal: prove that capture and level measurement work on the user's real microphon
 
 ### M2-T5 `cv-probe devices`, `solo`, `record`
 
-- **Needs**: M1-T4, M1-T8, M2-T2, M2-T3, M2-T4.
+- **Needs**: M1-T5, M1-T8, M2-T2, M2-T3, M2-T4.
 - **Spec**: `07-testing-and-validation.md` section 5.1 (report format) and protocol H0a; `05`
   sections 1.7 and 7.
 - **Files**: `crates/cv-probe/src/{lib.rs,main.rs,cli.rs,term.rs,cmd_devices.rs,cmd_solo.rs,cmd_record.rs,report.rs}`.
@@ -377,8 +404,11 @@ Goal: prove that capture and level measurement work on the user's real microphon
   `--backend file:<wav> solo` on a generated 21-second WAV (white noise at -70 dBFS throughout, a
   1 kHz sine at -26 dBFS added from second 11) and the saved report has noise `n90` raw within
   2 dB of -70, own `p50` raw within 3 dB of -26, "Advice (none)" and "Result OK"; a second WAV
-  with the sine at -45 dBFS produces `A-GAIN-LOW` in the report; `devices` with the file backend
-  lists the WAV as a microphone; check passes; CI uploads `cv-probe.exe`.
+  with the sine at -45 dBFS produces `A-GAIN-LOW` in the report (raise by 6 dB, the room the
+  file backend's volume leaves); `devices` with the file backend lists the WAV as a microphone;
+  check passes; CI uploads `cv-probe.exe`. Measured during planning with `nnnoiseless` 0.5.2:
+  RNNoise passes this tone unchanged and takes the white noise down to about -107 dBFS, so the
+  expected numbers hold with the real noise suppressor.
 
 ### M2-T6 Hand over H0a (**STOP**)
 
@@ -400,39 +430,53 @@ Goal: everything the Advisor computes, proven on synthetic rooms.
 
 ### M3-T1 Partner envelope
 
-- **Needs**: M1-T5.
+- **Needs**: M1-T4.
 - **Spec**: DSP spec 4.1.
 - **Files**: `crates/cv-core/src/envelope.rs`.
 - **Do**: `PartnerEnvelope::new(h_ms, release_db_s, stale_ms)`, `push_report`, `value(now) -> EnvOut { e_db, clip_bonus_db, link_ok }`,
   `set_times(...)`. Fixed-capacity storage, no allocation after `new`.
 - **Done when**: the two envelope vectors of spec section 10 pass; reordered reports give the same
-  maximum; a full window replaces its lowest entry; `link_ok` turns false 100 ms after the last
-  report and true on the next; `assert_no_alloc` test. Check passes.
+  maximum; a full window replaces its lowest entry; `link_ok` is true 100 ms after the last
+  report, false 110 ms after it and true again on the next report; `assert_no_alloc` test. Check
+  passes.
 
-### M3-T2 Listener statistics
+### M3-T2 Listener statistics and lag
 
 - **Needs**: M3-T1, M1-T8.
-- **Spec**: DSP spec 3.4.
-- **Files**: `crates/cv-core/src/calib/steps.rs` (extend).
-- **Do**: `analyse_listener(normal: &StepSeries, loud: &StepSeries, &NoiseStats) -> StepResult<ListenerStats>`,
-  where `ListenerStats` holds the bleed statistics of both steps and the coupling block.
-- **Done when**: table-driven tests hit both rows of the check table, passing and failing; a
-  series built with `L_det = E - 20` on every talk frame gives all four coupling percentiles as
-  -20.0 ± 0.01; the "not measurable" branch (fewer than 50 valid frames) gives the fallback value
-  and `measurable = false`. Check passes.
+- **Spec**: DSP spec 3.4 and 3.5.
+- **Files**: `crates/cv-core/src/calib/{steps.rs,lag.rs}`.
+- **Do**:
+  1. `lag::estimate_lag(l_det: &[f32], r: &[f32]) -> i32`, in frames.
+  2. `analyse_listener_step(&StepSeries, &NoiseStats) -> StepResult<BleedStats>`: one listener
+     step on its own. It estimates the step's lag, pairs frames as the spec says, and returns the
+     bleed statistics, the lag and the number of talk frames, with the two checks.
+  3. `coupling(normal: &StepSeries, loud: &StepSeries, &NoiseStats, lag: i32) -> Coupling`: the
+     coupling block over both listener steps, paired with the final lag.
+- **Done when**: the lag test recovers shifts of -2 to +6 frames between a synthetic speech-like
+  level series and its copy; table-driven tests hit both rows of the check table, passing and
+  failing; two series built with `L_det[k] = E[k + 2] - 20` on every talk frame and lag 1 give all
+  four coupling percentiles as -20.0 ± 0.01; the same series analysed with a lag of 4 give
+  different percentiles (this guards the pairing); the "not measurable" branch (fewer than 50
+  valid frames) gives the fallback value and `measurable = false`. Check passes.
 
-### M3-T3 Lag, derived values, verdict, profile
+### M3-T3 Derived values, verdict, profile
 
 - **Needs**: M3-T2.
-- **Spec**: DSP spec 3.5 to 3.8; `05` section 1.4.
-- **Files**: `crates/cv-core/src/calib/{lag.rs,derive.rs,profile.rs}`.
-- **Do**: `estimate_lag(l_det, reports_by_frame) -> i32`; `derive(noise, own, bleed, coupling, lag) -> Derived`;
-  `Verdict`; `Profile` and `ProfileHalf` with serde, `schema`, file-name helper
-  `profile_file_name(my_mic_hash, peer_id, peer_mic_hash)`.
-- **Done when**: lag test recovers shifts of -2 to +6 frames on a synthetic envelope; `derive`
-  tests cover: separable, not separable (`lo > hi`), noise-limited; verdict boundaries at exactly
-  18, 8 and -3; the JSON example in the spec deserialises; a profile with `schema: 2` is rejected
-  with a clear error. Check passes.
+- **Spec**: DSP spec 3.5 (the last three formulas) to 3.8; `05` section 1.4.
+- **Files**: `crates/cv-core/src/calib/{derive.rs,profile.rs}`,
+  `crates/cv-core/tests/data/profile_example.json`.
+- **Do**: `derive(noise, own_normal, bleed_normal, bleed_loud, lag) -> Derived` (both the `det`
+  and the `raw` values; the lag is the larger of the two listener steps' lags); `Verdict` and
+  `verdict(sep_worst, sep_typ)`; `Profile` and `ProfileHalf` with serde, `schema`, and the
+  file-name helper `profile_file_name(my_mic_hash, peer_instance_id, peer_mic_hash)`. Copy
+  `docs/plan/reference/profile_example.json` to the test data folder unchanged.
+- **Done when**: `derive` tests cover: separable, not separable (`lo > hi`), noise-limited;
+  verdict tests at the limits: `sep_worst` 10.0 is `excellent` and 9.9 is not; with `sep_worst`
+  below 10, `sep_typ` 12.0 is `good`, 11.9 and 2.0 are `workable`, 1.9 is `poor`; the example
+  file deserialises, and `derive` on the statistics of each of its two halves reproduces that
+  half's `derived` block within 0.05; a profile with `schema: 2` is rejected with a clear error;
+  `profile_file_name("a1b2c3d4", "9d02b7c41e6fa385", "0f9e8d7c")` is
+  `a1b2c3d4__9d02b7c41e6fa385__0f9e8d7c.json`. Check passes.
 
 ### M3-T4 Remaining advice rules and text
 
@@ -440,8 +484,11 @@ Goal: everything the Advisor computes, proven on synthetic rooms.
 - **Spec**: DSP spec 6; `05` section 6.
 - **Files**: `crates/cv-core/src/advice.rs` (extend).
 - **Do**: `advise(&ProfileHalf, &AdviceContext) -> Vec<Advice>` with every rule of the table, in
-  table order, reusing the four rules of M1-T8. `render` for every ID.
-- **Done when**: one test per rule for the condition met and not met; an order test; a text test
+  table order, reusing the four rules of M1-T8. `render` for every ID, with the two bodies of
+  `A-PLACE`. A shown `need_db` is at least 1.
+- **Done when**: one test per rule for the condition met and not met; `A-PLACE` for a `workable`
+  half with `sep_typ` 6 gives `need_db` 6 and `factor` 2, and for a `good` half with `sep_worst`
+  0 gives `need_db` 10 and `factor` 3; an order test; a text test
   checks that every `{value}` placeholder is filled and that no rendered text contains `{` or
   `NaN`; `A-RECALIBRATE` appears exactly when another returned item has an action. Check passes.
 
@@ -454,9 +501,10 @@ Goal: everything the Advisor computes, proven on synthetic rooms.
   1. `speech::SpeechGen`: port of `speech()` in the reference script, at 48 kHz, seeded, with the
      same parameters (utterance length, syllable length, level spread, unvoiced share, talk
      fraction). It is a streaming generator: `next_frame(&mut self, out: &mut Frame) -> bool`,
-     true when the frame holds speech. The reference script scales the whole signal to the
-     requested level afterwards; a stream cannot, so measure the scale factor once over a
-     10-minute run and store it as a constant. The level test below guards it.
+     true when the frame holds speech. The reference script scales the signal afterwards so that
+     its level over the speech parts equals `level_db + loud_db`; a stream cannot, so measure the
+     scale factor once over a 10-minute run and store it as a constant. The level test below
+     guards it. `loud_db` is added after that scaling, so a loud step really is louder.
   2. `room::Room::new(coupling_db, rt60_s, drr_db, delay_ms, seed)`: a sparse impulse response:
      one direct tap, plus 64 taps at random delays between 2 and 500 ms after it with gains
      `N(0,1) · exp(-6.908 · t / rt60)`, the tail scaled for the requested direct-to-reverberant
@@ -465,14 +513,16 @@ Goal: everything the Advisor computes, proven on synthetic rooms.
   3. `net::NetModel { base_ms, jitter_ms, loss, seed }`: for each report gives an arrival time or
      drops it. Jitter is exponential.
   4. `clock::Skew { ppm }` for the output queue tests.
-- **Done when**: speech generator's long-term level is within 1 dB of the request and its
-  per-frame level distribution has a p50 to p10 spread between 8 and 20 dB; room energy test
+- **Done when**: over the frames for which `next_frame` returned true, in a 3-minute run: the
+  RMS level is within 1 dB of the request, the median frame level is 2 to 5 dB below the request
+  (the reference gives 3 dB), and the spread between the median and the 10th percentile is
+  between 8 and 20 dB; with `loud_db` 8 the RMS level is 8 ± 1 dB higher; room energy test
   (white noise in, level out equals coupling ± 0.5 dB); net model statistics test. Check passes.
 
 ### M3-T6 Two-PC world and simulated calibration
 
-- **Needs**: M3-T3, M3-T5, M1-T4.
-- **Spec**: DSP spec 3; `appendix-b-simulation.md` (what is modelled).
+- **Needs**: M3-T4, M3-T5, M1-T5.
+- **Spec**: DSP spec 3; `appendix-b-simulation.md` (what is modelled, and the reference values).
 - **Files**: `crates/cv-sim/src/{duplex.rs,calib_sim.rs}`, `crates/cv-sim/tests/calibration.rs`.
 - **Do**:
   1. `duplex::Duplex`: two microphones in one room.
@@ -489,17 +539,23 @@ Goal: everything the Advisor computes, proven on synthetic rooms.
      `Box<dyn FnMut(Micros, &mut Frame) + Send>` (the shape `SimBackend` takes), a handle that
      changes who talks from another thread, and a log of the `Truth` of every frame. The first
      closure advances the world and keeps the second microphone's frame for the second closure.
-  3. `calib_sim`: two virtual PCs without any backend or network. For each calibration step, take
-     both microphones' frames from a `Duplex`, run each through `FrontEnd` (with `DelayOnly`),
-     exchange reports through `NetModel`, feed `PartnerEnvelope`, collect `StepSeries`, and run
-     the analysis into a `Profile`.
-- **Done when**: for coupling -25, -18, -12 and -8 dB with the default net model: `c_p98` is
-  within 3 dB of the configured coupling; `sep_worst` falls as coupling rises; verdicts are
-  `good`, `workable` or better, `workable`, `workable` or `poor` respectively (record the actual
-  numbers in the test as comments); estimated lag is 1 frame ± 1; with the net model set to 60 ms
-  base delay the lag estimate is at least 5 frames and `A-LINK-SLOW` is produced; the two closures
-  of `shared` return the same frames as a `Duplex` with the same seed driven directly. Check
-  passes.
+  3. `calib_sim::calibrate(&mut Duplex, &NetModel, timing, forced_w_ms: Option<u32>) -> Profile`:
+     two virtual PCs without any backend or network. For each calibration step, take both
+     microphones' frames from the `Duplex`, run each through `FrontEnd` (with `DelayOnly`),
+     exchange reports through `NetModel`, feed `PartnerEnvelope`, collect `StepSeries` (with `e`
+     and `r`), and run the analysis into a `Profile`. With `forced_w_ms`, the pairing and the
+     profile use that wait time instead of the one from the measured lag; the scenario tests of
+     M6-T6 need this.
+- **Done when**: for coupling -35, -25, -18, -12 and -8 dB with the default net model: `c_p98` is
+  within 3 dB of the configured coupling; `sep_typ` and `sep_worst` fall as coupling rises;
+  verdicts are `excellent`, `good`, `good` or `workable`, `workable`, `workable` or `poor`
+  respectively (record the actual numbers in the test as comments; the reference model gives
+  `sep_typ` 28.6, 19.0, 12.1, 6.1 and 2.1 and `sep_worst` 15.7, 5.7, -1.3, -7.3 and -11.3); at
+  -18 dB the loud step's bleed `p95` is 8 ± 2 dB above the normal step's (this guards that the
+  loud step really is louder); the estimated lag is 0 or 1 frame; with the net model set to 60 ms
+  base delay the lag estimate is at least 5 frames, `w_ms` is 60 and `A-LINK-SLOW` is produced;
+  the two closures of `shared` return the same frames as a `Duplex` with the same seed driven
+  directly. Check passes.
 
 ---
 
@@ -520,10 +576,14 @@ Goal: two copies find, trust and talk to each other. All of it is tested on Linu
 
 ### M4-T2 Control message types
 
-- **Needs**: M1-T5.
-- **Spec**: `04` section 5.
+- **Needs**: M3-T3.
+- **Spec**: `04` sections 5.1 to 5.3.
 - **Files**: `crates/cv-core/src/control.rs`.
-- **Do**: `ControlMsg` enum with serde, tag `t`, snake_case. `to_line()` and `from_line()`.
+- **Do**: `ControlMsg` enum with serde, tag `t`, snake_case, for the session, pairing and
+  calibration messages. `HelloInfo` with the `trusted` flag. `StepSummary`, tagged by kind:
+  `noise` (`NoiseStats`), `own` (`OwnStats`) or `bleed` (`BleedStats`). `cal_summary` carries a
+  `ProfileHalf`. `to_line()` and `from_line()`. The five `check_*` messages of section 5.4 are
+  added by M9-T2.
 - **Done when**: every message round-trips; a line with an unknown `t` gives `Ok(None)`; unknown
   fields are ignored; a line over 64 kB is an error. Check passes.
 
@@ -531,29 +591,34 @@ Goal: two copies find, trust and talk to each other. All of it is tested on Linu
 
 - **Needs**: M4-T1, M4-T2.
 - **Spec**: `04` section 4, 5 (framing), 6; appendix A2.
-- **Files**: `crates/cv-net/src/{node.rs,link.rs,tls.rs}`.
+- **Files**: `crates/cv-net/src/{node.rs,link.rs,tls.rs}`, `crates/cv-net/tests/link.rs`.
 - **Do**: as in the contract. `tls.rs` holds the certificate verifier from appendix A2 and the one
   `#[allow(deprecated)]` for the `ring` provider, with a comment. The control stream is read by a
-  task into a channel so `recv_control` never loses a line.
+  task into a channel so `recv_control` never loses a line. `Link` implements `ControlChannel`.
 - **Done when**: tests with two nodes on `127.0.0.1`: fingerprints seen on each side equal the
   other's identity; 100 control messages arrive in order; 500 reports sent at 10 ms intervals
   arrive with at least 99% delivery; while reports flow both ways, the UDP bytes sent per second,
   from `quinn`'s connection statistics (`stats().udp_tx.bytes`), stay under 7000 in each direction
   (measured during planning: about 5700, which is 56 bytes per report); `closed()` resolves on
-  both sides after `close`; idle timeout fires within 7 s when one node is dropped without
-  closing. Check passes.
+  both sides after `close`. Idle time-out: dropping a `quinn` endpoint closes its connections at
+  once, so a silent death is made with a relay. The test puts a small UDP relay task between the
+  two nodes (one socket, forwarding each datagram to the other side), stops the relay, and
+  expects `closed()` on both sides with the idle time-out as the reason, 4 to 7 seconds later.
+  The file runs in under 30 s. Check passes.
 
 ### M4-T4 Pairing
 
 - **Needs**: M4-T3.
-- **Spec**: `04` section 5.2.
+- **Spec**: `04` section 5.2; architecture section 8 (`ControlChannel`, `PairingSession`).
 - **Files**: `crates/cv-net/src/pairing.rs`.
 - **Do**: pure functions `commit(nI, fpI, fpR)`, `code(fpI, fpR, nI, nR)`; async
-  `pair_initiator(&Link)` and `pair_responder(&Link)` returning a `PairingSession` as in the
-  contract.
-- **Done when**: the test vector passes; two honest sides get the same code; a responder that
-  receives a reveal not matching the commit fails; `accept: false` from either side fails both;
-  the 120 s timeout is covered with paused tokio time. Check passes.
+  `pair_initiator` and `pair_responder` over any `ControlChannel`, returning a `PairingSession`
+  as in the contract. For tests, an in-memory pair of `ControlChannel`s built on two tokio
+  channels.
+- **Done when**: the test vector passes. On the in-memory channels with paused tokio time: two
+  honest sides get the same code; a responder that receives a reveal not matching the commit
+  fails; `accept: false` from either side fails both; nothing happening for 120 s fails both.
+  One test runs the honest case over a real `Link` on localhost. Check passes.
 
 ### M4-T5 Discovery
 
@@ -570,21 +635,29 @@ Goal: two copies find, trust and talk to each other. All of it is tested on Linu
 ### M4-T6 Peer manager
 
 - **Needs**: M4-T3, M4-T4, M4-T5.
-- **Spec**: `04` sections 4 (who dials, reconnection), 5.1, 7, 8; architecture section 8
+- **Spec**: `04` sections 4 (who dials, stay disconnected), 5.1, 7, 8; architecture section 8
   (`PeerConfig`, `PeerCommand`, `PeerEvent`, `PeerHandle`).
-- **Files**: `crates/cv-net/src/peer.rs`.
+- **Files**: `crates/cv-net/src/peer.rs`, `crates/cv-net/tests/peer.rs`.
 - **Do**: one async task that owns the `Node`, the `TrustStore`, `Discovery` when enabled, and at
-  most one active `Link`. It implements: the hello exchange and version check; message gating
-  before trust; ping and pong; the reconnection rule and back-off; the duplicate-link rule; the
-  pairing rate limit. Reports from a trusted partner are stamped with `clock.now()` when read and
-  pushed into the report sink; `ReportSender::send` hands a report to the link without blocking.
-- **Done when**: two managers on localhost: first contact produces the same code on both, and
-  after both accept, `Connected`; a restart of one reconnects without pairing; `Forget` then
-  reconnect asks for pairing again; two managers whose trust stores were filled beforehand
-  connect without pairing; killing one side gives `Disconnected` with `will_retry` on the dialling
-  side and a reconnect when it returns; reports flow only after trust, and each arrives with the
-  clock value of its arrival. All with short timers so the test file runs in under 20 s. Check
-  passes.
+  most one active `Link`. It implements: the hello exchange with the `trusted` flag and the
+  version check; message gating until both sides trust; ping and pong; the four dialling rules
+  (Connect, at start, on discovery, after a drop with back-off); the stay-disconnected rule; the
+  duplicate-link rule; `bye` with its three reasons; the pairing rate limit. It stores the
+  partner's address and `last_seen_utc` on every successful link, and sends `PeerEvent::Trusted`
+  at start and whenever the trust store changes. Reports from a trusted partner are stamped with
+  `clock.now()` when read and pushed into the report sink; `ReportSender::send` hands a report to
+  the link without blocking.
+- **Done when**: two managers on localhost, discovery off, each on a fixed free port that the
+  test chose: first contact (one `Connect`) produces the same code on both, and after both
+  accept, `Connected`; a restart of either one on the same port reconnects without pairing and
+  without a command (at-start dial); `Forget` on one side, then `Connect` from the other, asks
+  both for pairing again (one-sided trust); two managers whose trust stores were filled
+  beforehand connect at start without pairing; killing one side gives `Disconnected` with
+  `will_retry` true on the side with the smaller ID and false on the other, and the link returns
+  when the killed side starts again; after `Disconnect` on one side neither redials, and
+  `Connect` brings the link back; reports flow only after trust, and each arrives with the clock
+  value of its arrival; `Trusted` lists the partner with a `last_seen_utc`. All with short timers
+  so the file runs in under 40 s. Check passes.
 
 ---
 
@@ -595,98 +668,132 @@ Goal: the user measures the real room with `cv-probe`. This decides the default 
 ### M5-T1 Config, data folder, profile store, parameters
 
 - **Needs**: M3-T3.
-- **Spec**: architecture section 9; `05` section 1.4.
+- **Spec**: architecture section 9; `05` sections 1.2 (first-run settings) and 1.4.
 - **Files**: `crates/cv-app/src/{lib.rs,config.rs,store.rs,params.rs,error.rs}`.
 - **Do**: `Config` with `schema`, load with defaults, atomic save, corrupt file → reset with the
   notice code `CONFIG_CORRUPT`. `ProfileStore::load(my_mic, peer, peer_mic)`, `save`, `list`.
-  `ChainSettings { preset, ns_enabled, gate_enabled, bypass, out_gain_db, stale_policy, overrides }`
-  and `params_for(profile, chain, norm_offset_db) -> EngineParams` as specified.
-- **Done when**: tests for defaults, round trip, corrupt file, preset mapping (each preset picks
-  the right percentile and margins), override precedence, stale policy choosing `t_block`, and no
-  profile giving `calibrated = false` and `partner_aware = false`. Check passes.
+  `ChainSettings { preset, ns_enabled, gate_enabled, bypass, out_gain_db, stale_policy, out_queue_frames, overrides }`,
+  where `out_gain_db` is an `Option<f32>` and `Overrides` is a struct of `Option`s, one per field
+  named in `05` section 2.1. `Settings { autostart, close_to_tray, port }`.
+  `params_for(profile_me: Option<&ProfileHalf>, chain, norm_offset_db) -> EngineParams` as
+  specified.
+- **Done when**: tests for the first-run defaults, round trip, corrupt file, preset mapping (each
+  preset picks the right percentile and margins), override precedence, `out_gain_db` (`None`
+  gives the calibrated value, and 0 without a profile; a number replaces it), stale policy
+  choosing `t_block`, and no profile giving `calibrated = false` and `partner_aware = false`;
+  `params_for` on the `me` half of `reference/profile_example.json` with the Strict preset gives
+  `t_noise_db` -74.4, `t_static_db` -32.6, `c_hi_db` -18.3, `w_ms` 20 and `out_gain_db` 6.1.
+  Check passes.
 
 ### M5-T2 Monitor runner
 
-- **Needs**: M5-T1, M1-T4, M2-T2, M3-T1, M4-T6.
-- **Spec**: architecture sections 6 and 7.
+- **Needs**: M5-T1, M1-T5, M2-T2, M3-T1, M4-T6.
+- **Spec**: architecture sections 6 and 7; `05` section 1.9 (the trace queue).
 - **Files**: `crates/cv-app/src/runner.rs`, `crates/cv-app/tests/{runner.rs,no_alloc.rs}`.
 - **Do**: `Runner::start(RunnerDeps { audio, input_id, ns, peer }) -> Result<RunnerHandle, AppError>`,
   where `ns` is a `Box<dyn NoiseSuppressor>` and `peer` an optional `PeerHandle`. The capture sink
   owns a `FrontEnd` and a `PartnerEnvelope`. Per frame it drains the partner-report ring,
-  computes `E`, pushes its own report and a `Telemetry` (gate fields at their defaults for now),
-  and unparks the sender thread. The sender thread forwards reports to the `ReportSender`. Queues
-  as in the architecture table. `RunnerHandle` gives the telemetry consumer,
-  `set_norm_offset_db` and `stop`.
+  computes `E` and `r`, pushes its own report and a `Telemetry` (gate fields at their defaults
+  for now), and unparks the sender thread. While the trace flag is set it also pushes a
+  `TraceItem` with the frame's levels and the reports it drained. The sender thread forwards
+  reports to the `ReportSender`. Queues as in the architecture table. `RunnerHandle` gives the
+  telemetry consumer, the trace consumer, `set_tracing`, `set_norm_offset_db` and `stop`.
 - **Done when**: a test with one `SimBackend` at real-time pace (input `a-mic`: a 1 kHz sine at
   -20 dBFS; input `b-mic`: silence), two peer managers on localhost whose trust stores were filled
-  beforehand, and `DelayOnly`: within 2 seconds runner B's telemetry shows `e_db` within 0.1 dB of
-  runner A's `det_db`, with `link_ok`; after runner A stops, B's `link_ok` turns false within
-  200 ms and `e_db` falls; `assert_no_alloc` on the sink's `on_frame`. Check passes.
+  beforehand, and `DelayOnly`: within 2 seconds runner B's telemetry shows `e_db` and `r_db`
+  within 0.1 dB of runner A's `det_db`, with `link_ok`; after runner A stops, B's `link_ok` turns
+  false within 200 ms and `e_db` falls; with tracing on, B's trace items hold A's reports with
+  consecutive `seq` numbers; `assert_no_alloc` on the sink's `on_frame` with tracing on and off.
+  The file runs in under 20 s. Check passes.
 
 ### M5-T3 Calibration orchestrator
 
 - **Needs**: M3-T4, M3-T6, M4-T2.
-- **Spec**: `04` section 5.3; `05` section 1.5; DSP spec 3.
+- **Spec**: `04` section 5.3; `05` sections 1.5 and 2.2; DSP spec 2.4 and 3.
 - **Files**: `crates/cv-app/src/calibration.rs`, `crates/cv-app/tests/calibration_flow.rs`.
 - **Do**: `Orchestrator`, a state machine without I/O. Inputs: `on_command(CalCommand, now)`,
   `on_control(&ControlMsg, now)`, `on_telemetry(&Telemetry)`, `on_tick(now)`, `on_link_lost(now)`.
   Each returns a list of `CalAction`: `Send(ControlMsg)`, `State(CalibrationState)`,
-  `ForceGateOpen(bool)`, `Finished(Box<Profile>)`. It covers both roles (host and guest), the
-  countdown and recording times from `CalTiming`, collecting `StepSeries` (allocated once for the
-  longest step), the analysis after each step, retry, continue anyway, abort, the time-out, and
-  building the profile from its own half and the partner's `cal_summary`.
-- **Done when**: tests on virtual time, with no network and no audio backend. Two orchestrators
-  are fed from a `cv_sim::duplex::Duplex` through two `FrontEnd`s and `PartnerEnvelope`s; their
-  messages reach each other after 5 ms; a small driver makes each virtual person talk when their
-  orchestrator says `recording` with `i_talk`. Cases: all five steps at coupling -18 dB end with
-  mirrored profiles (each side's `me` equals the other's `partner`) and a verdict; the guest
-  declines; the silence step fails with `CAL_NOT_SILENT` and the retry succeeds;
-  `CAL_LISTENER_NOT_SILENT` followed by "continue anyway"; the link drops in the middle of a step
-  (`aborted`); the partner never answers (`CAL_TIMEOUT`). The file runs in under 10 s. Check
+  `Notice(code)`, `ForceGateOpen(bool)`, `ResetOffset` (set `norm_offset_db` to 0 and note the
+  volume), `RestoreOffset`, `Mark(TraceMark)`, `Finished(Box<Profile>)`. It covers both roles
+  (host and guest), the countdown and recording times from `CalTiming`, collecting `StepSeries`
+  from measured levels (buffers allocated once; both listener series are kept until the coupling
+  is computed), the analysis after each step, the host's decision after a failed step (retry,
+  continue anyway, cancel), abort with its reasons, the time-out, and building the profile from
+  its own half and the partner's `cal_summary`.
+- **Done when**: tests on virtual time, with no network and no audio backend, and
+  `CalTiming { countdown_ms: 300, silence_ms: 2000, normal_ms: 6000, loud_ms: 6000 }`. Two
+  orchestrators are fed from a `cv_sim::duplex::Duplex` through two `FrontEnd`s and
+  `PartnerEnvelope`s; their messages reach each other after 5 ms; a small driver makes each
+  virtual person talk when their orchestrator says `recording` with `i_talk`. Cases: all five
+  steps at coupling -18 dB end with mirrored profiles (each side's `me` equals the other's
+  `partner`), a verdict, and the trace marks of DSP spec 9 in order; `ResetOffset` comes before
+  the first step on both sides; the guest declines (`aborted` with `declined` and the notice
+  `CAL_DECLINED` on the host); the silence step fails with `CAL_NOT_SILENT`, only the host's
+  state has `i_decide`, and the retry succeeds; `CAL_LISTENER_NOT_SILENT` followed by "continue
+  anyway"; the link drops in the middle of a step (`aborted` with `link_lost`, and
+  `RestoreOffset`); the partner never answers (`CAL_TIMEOUT`). The file runs in under 20 s. Check
   passes.
 
 ### M5-T4 Controller, part 1: devices, link, calibration
 
 - **Needs**: M5-T2, M5-T3, M1-T8.
-- **Spec**: `05` sections 1.1 to 1.5, 1.7, 1.9 (traces) and 2; architecture section 8 (`cv-app`).
-- **Files**: `crates/cv-app/src/{app.rs,state.rs,command.rs,devices.rs,solo.rs,trace_task.rs}`; a
-  new crate `crates/cv-rig/{Cargo.toml,src/lib.rs,tests/two_pc.rs}`.
+- **Spec**: `05` sections 1.1 to 1.5, 1.7, 1.9 (traces) and 2; architecture sections 8 (`cv-app`)
+  and 10 (logging); DSP spec 9 (trace markers).
+- **Files**: `crates/cv-app/src/{app.rs,state.rs,command.rs,devices.rs,solo.rs,trace_task.rs,logging.rs}`;
+  a new crate `crates/cv-rig/{Cargo.toml,src/lib.rs,tests/two_pc.rs}`.
 - **Do**:
-  1. `App::start(AppDeps) -> AppHandle`: the startup sequence of `05` section 1.2 and the
-     controller task. `AppState` with every field of section 2.1; fields whose features arrive in
-     later tasks keep their idle values. `UiSink::state` at most 10 times a second, `Meters` 30
-     times a second while a stream runs, and `Notice`s.
-  2. Commands handled in this part: `set_name`, `refresh_devices`, `select_input`, `set_mode`
+  1. `logging::init(data_dir)` as in architecture section 10, with the 200-line ring.
+  2. `App::start(AppDeps) -> AppHandle`: the startup sequence of `05` section 1.2 and the
+     controller task. It first takes the instance lock (`instance.lock` in the data folder, held
+     with `std::fs::File::try_lock`); when another copy holds it, `start` fails with
+     `ALREADY_RUNNING`. `AppState` with every field of section 2.1; fields whose features arrive in
+     later tasks keep their idle values. `me.port` is the port really bound. `link`, `peers`
+     (from `PeerEvent::Trusted`), `session.rtt_ms` and `session.reports_lost_pct` are live from
+     this task on. `chain.effective` holds the parameters the runner last received.
+     `UiSink::state` at most 10 times a second, `Meters` 30 times a second while a stream runs,
+     and `Notice`s.
+  3. Commands handled in this part: `set_name`, `refresh_devices`, `select_input`, `set_mode`
      (`off` and `monitor`; `process` answers with `CABLE_MISSING` until M7-T3), `connect`,
      `disconnect`, `forget_peer`, `pair_answer`, `start_calibration`, `cancel_calibration`,
      `cal_retry_step`, `cal_continue_anyway`, `cal_answer`, `run_solo_check`, `cancel_solo_check`,
-     `start_trace`, `stop_trace`.
-  3. Stream supervision and the device poll (section 1.3). The volume poll and `norm_offset_db`.
+     `start_trace`, `stop_trace`. Any other command answers with the notice `NOT_AVAILABLE`.
+  4. Stream supervision and the device poll (section 1.3). The volume poll and `norm_offset_db`.
      Profile loading by microphone pair, the `device_changed` and `mode_changed` messages, advice
      from the profile.
-  4. The controller feeds the `Orchestrator` and carries out its actions. On `Finished` it saves
+  5. The controller feeds the `Orchestrator` and carries out its actions. On `Finished` it saves
      the profile.
-  5. Crate `cv-rig` (`publish = false`; depends on `cv-app`, `cv-audio`, `cv-net`, `cv-sim`): two
+  6. The trace task: on `start_trace` it writes the header, sets the runner's trace flag, turns
+     the `TraceItem`s into frame lines, and writes the marker lines (`cal_begin`, `step_begin`,
+     `step_end`, `cal_end`, `profile`, `params`).
+  7. Crate `cv-rig` (`publish = false`; depends on `cv-app`, `cv-audio`, `cv-net`, `cv-sim`): two
      virtual PCs in one process, for the tests of this and later tasks.
      `Rig::new(RigConfig { coupling_db, seed, cal_timing, pace })` builds one `ManualClock`, one
      `SimBackend` with inputs `a-mic` and `b-mic` fed by `cv_sim::duplex::shared` and outputs
-     `a-phones` and `b-phones`, two temporary data folders, and `deps_a()` and `deps_b()` (port 0,
-     discovery off, `DelayOnly`). It also has `RecordingUi` (a `UiSink` that keeps the latest
-     state and every notice, counts emissions and offers `wait_for(predicate, timeout)`),
-     `VirtualUsers` (a task that reads both states and makes each virtual person talk, normally
-     or loudly, exactly when their screen says so, in the calibration and in the solo check), and
-     `pair()` (connects A to B and answers the code on both sides).
+     `a-phones` and `b-phones`, two temporary data folders, two free ports chosen once (so a
+     restarted copy binds the same port), and `deps_a()` and `deps_b()` (discovery off,
+     `DelayOnly`). It also has `RecordingUi` (a `UiSink` that keeps the latest state and every
+     notice, counts emissions and offers `wait_for(predicate, timeout)`), `VirtualUsers` (a task
+     that reads both states and makes each virtual person talk, normally or loudly, exactly when
+     their screen says so, in the calibration and in the solo check), and `pair()` (sends
+     `connect` with B's address to A and answers the code on both sides).
 - **Done when**: tests in `cv-rig` at real-time pace with
-  `CalTiming { countdown_ms: 300, silence_ms: 2000, normal_ms: 6000, loud_ms: 4000 }`: first run →
-  `select_input` → mode `monitor`, and meters arrive; two controllers pair and calibrate at
-  coupling -18 dB, both reach `profile` with a verdict, the two saved profile files mirror each
-  other, `c_p98` is within 4 dB of -18 and `lag_ms` is 20 or less on both; after a restart of B
-  with the same data folder the link comes back without pairing and the profile is loaded;
-  removing the simulated microphone gives `AUDIO_DEVICE_GONE` and restoring it brings the stream
-  back without a command; lowering A's simulated input volume by 6 dB brings `norm_offset_db` to
-  -6 within 2 s; the solo check on one controller with no partner ends in `done` with noise and
-  voice levels within 3 dB of the rig's configuration; state emissions never exceed 10 per
-  second. The file runs in under 90 s. Check passes.
+  `CalTiming { countdown_ms: 300, silence_ms: 2000, normal_ms: 6000, loud_ms: 6000 }` (in the
+  reference model a 6-second step never has less than 2.2 s of speech; the limit is 1.8 s):
+  first run → `select_input` → mode `monitor`, and meters arrive; two controllers pair and
+  calibrate at coupling -18 dB, both reach `profile` with a verdict, the two saved profile files
+  mirror each other, `c_p98` is within 4 dB of -18 and `lag_ms` is 20 or less on both; a trace
+  recorded across that calibration holds the six kinds of marker and reads back with
+  `TraceReader`; after a restart of B with the same data folder and port the link comes back
+  without pairing and without a command, and the profile is loaded; removing the simulated
+  microphone gives `AUDIO_DEVICE_GONE` and restoring it brings the stream back without a command;
+  lowering A's simulated input volume by 6 dB brings `chain.effective.norm_offset_db` to -6
+  within 2 s; the solo check on one controller with no partner ends in `done` with the noise
+  level within 3 dB of the rig's noise level and `own_p50_db` between 0.5 and 5.5 dB below the
+  rig's voice level (the median frame of the speech model is 3 dB below its level); `peers` lists
+  the partner after pairing; a second controller started on A's data folder fails with
+  `ALREADY_RUNNING`; state emissions never exceed 10 per second; `logs/cv.log` exists. The file
+  runs in under 90 s. Check passes.
 
 ### M5-T5 `cv-probe pair`, `calibrate`, `status`, `trace`
 
@@ -695,25 +802,31 @@ Goal: the user measures the real room with `cv-probe`. This decides the default 
 - **Files**: `crates/cv-probe/src/{cmd_pair.rs,cmd_calibrate.rs,cmd_status.rs,cmd_trace.rs,app_term.rs}`,
   `crates/cv-probe/tests/two_copies.rs`.
 - **Do**: each command starts the controller with a `UiSink` that prints to the `Term`
-  (`app_term.rs`), sends commands and follows the state. `CliEnv` gains `on_state`, a hook that
-  tests use so that the rig's virtual users can follow the screen.
+  (`app_term.rs`), sends commands and follows the state. Everything it prints comes from
+  `AppState` and notices; `cv-probe` computes nothing itself. `CliEnv` gains more overrides for
+  tests: `port`, `enable_discovery`, `noise_suppressor`, and `on_state`, a hook through which the
+  rig's virtual users follow the screen. A copy that starts dials its trusted partner on its own
+  (`04` section 4), so every command after `pair` finds the partner without help.
   1. `pair [--connect <host[:port]>]`: shows the copies found, connects (on its own when exactly
-     one is found), shows the code, asks "Do both PCs show this number? [y/n]".
+     one is found, or to the given address), shows the code, asks "Do both PCs show this number?
+     [y/n]". Without `--connect` and with nobody found it waits for the other PC to connect.
   2. `calibrate`: needs a trusted partner that runs `cv-probe calibrate` or the app. Shows the
      checklist. The host starts with Enter; the other side is asked "Start the microphone test
      with <name>? [y/n]". Runs the steps with large text prompts, a countdown and a live meter.
-     Prints results and advice for this PC. Writes the calibration report and a trace of the
-     whole session.
-  3. `status`: link state, round-trip time, both microphones' live levels, for 10 seconds.
+     Prints results and advice for this PC from `profile` and `advice`. Writes the calibration
+     report and a trace of the whole session.
+  3. `status`: link state, round-trip time, both microphones' live levels, for 10 seconds. A
+     hidden `--seconds N` exists for tests.
   4. `trace --minutes N`: records a trace while both talk normally. A hidden `--seconds N` exists
      for tests.
-- **Done when**: an in-process test builds a `cv_rig::Rig`, runs `run_cli` with `pair` for A and
-  B on two tasks with scripted terminals that answer `y`, then `calibrate` on both (A presses
-  Enter, B answers `y`) with the rig's virtual users. Both exit with 0, both report files exist,
-  and the separation and coupling numbers A prints for its own microphone equal the ones B prints
-  for its partner; `status` prints a connected link; `trace --seconds 3` writes a file that
-  `TraceReader` accepts and that holds partner reports; check passes; CI uploads the new
-  `cv-probe.exe`.
+- **Done when**: an in-process test builds a `cv_rig::Rig` and runs `run_cli` on two tasks with
+  scripted terminals: `pair --connect 127.0.0.1:<B's port>` for A and `pair` for B, both
+  answering `y`; then `calibrate` on both (A presses Enter, B answers `y`) with the rig's virtual
+  users. Both exit with 0, both report files exist, and the separation and coupling numbers that
+  A's report gives for its own microphone equal the ones B's report gives for its partner;
+  `status --seconds 2` prints a connected link and a round-trip time; `trace --seconds 3` writes
+  a file that `TraceReader` accepts and that holds partner reports. The file runs in under 120 s.
+  Check passes; CI uploads the new `cv-probe.exe`.
 
 ### M5-T6 Hand over H0b (**STOP**)
 
@@ -784,7 +897,7 @@ Goal: the gate, proven in simulation and on recorded traces. No Windows code.
 
 ### M6-T3 Engine
 
-- **Needs**: M6-T1, M6-T2, M1-T4.
+- **Needs**: M6-T1, M6-T2, M1-T5.
 - **Spec**: DSP spec 4.4, 4.5, 4.7; architecture section 8 (`Engine`).
 - **Files**: `crates/cv-core/src/engine.rs`, `crates/cv-core/tests/no_alloc.rs`,
   `crates/cv-core/benches/engine.rs` (optional).
@@ -807,26 +920,31 @@ Goal: the gate, proven in simulation and on recorded traces. No Windows code.
   `OutProducer::push(&OutFrame)`, `OutConsumer::fill(&mut [f32])`, `OutConsumer::counters()`.
 - **Done when**: tests drive producer and consumer with simulated clocks: equal rates for 10
   minutes give zero events; render 100 ppm slow with the gate closed half the time gives silent
-  drops only; render 100 ppm fast gives silent inserts only; a continuous tone for 10 minutes at
-  300 ppm gives a small number of splices and no underruns, and the spliced output has no
-  sample-to-sample jump above 0.2; a stalled producer gives one underrun and recovers; random
+  drops only (about 6 in 10 minutes); render 100 ppm fast, same signal, gives silent inserts
+  only; a continuous tone for 10 minutes with render 300 ppm slow gives splices (between 5 and
+  25) and no underruns, and the spliced output has no sample-to-sample jump above 0.2; the same
+  tone with render 300 ppm fast gives underruns, each followed by priming, and no splice; a
+  stalled producer gives one underrun and recovers; random
   callback sizes from 64 to 2048 samples keep all invariants (`proptest`); `fill` does not
   allocate. Check passes.
 
 ### M6-T5 Trace replay
 
-- **Needs**: M6-T1, M1-T6, M2-T5.
-- **Spec**: DSP spec 9.
+- **Needs**: M6-T1, M1-T6, M2-T5, M5-T1.
+- **Spec**: DSP spec 9; `05` section 1.4 (`params_for`).
 - **Files**: `crates/cv-core/src/trace.rs` (extend), `crates/cv-core/tests/trace_replay.rs`,
   `crates/cv-probe/src/cmd_replay.rs`.
 - **Do**: `replay(reader, &EngineParams) -> ReplayResult` with the engine's counters and the gate
   state per frame. `cv-probe replay <file> [--preset strict|balanced|relaxed] [--set key=value]…`
-  prints the counters and, when the trace has calibration markers, the share of frames open in
-  each step.
+  builds the parameters with `cv_app::params_for` from the trace's own profile (the latest
+  `profile` marker, or `profile_me` in the header; without either it uses the header's `params`),
+  prints the counters and, when the trace has `step_begin` and `step_end` markers, the share of
+  frames open in each step.
 - **Done when**: a trace written from a simulated session replays to exactly the gate sequence
-  the live logic produced; with real traces in `testdata/traces/`, a test replays each and
-  asserts that during a step where only the partner talks, the gate is open for less than 2% of
-  frames with the Strict preset. If no real traces exist yet, that test prints a message and
+  the live logic produced; with real traces in `testdata/traces/`, a test replays each one that
+  holds a calibration, with the parameters of its own profile, and asserts that during a step
+  where only the partner talks (`i_talk` false, not `silence`) the gate is open for less than 2%
+  of frames with the Strict preset. If no real traces exist yet, that test prints a message and
   passes. Check passes.
 
 ### M6-T6 Simulation acceptance
@@ -836,11 +954,13 @@ Goal: the gate, proven in simulation and on recorded traces. No Windows code.
 - **Files**: `crates/cv-sim/src/{scenario.rs,metrics.rs}`, `crates/cv-sim/tests/gate_acceptance.rs`,
   `scripts/check.sh`.
 - **Do**: port `make_world` and `evaluate` of the reference script onto the real code: calibrate
-  with `calib_sim`, then run 180 simulated seconds of `Talk::Free` conversation from a `Duplex`
-  through two `Engine`s with `NetModel` between them, and compute the metrics from the world's
-  clean signals. One test per scenario row. Add `cargo test -p cv-sim --release` to `check.sh`.
+  with `calib_sim` (with the scenario's `w_ms` forced, except in S11), then run 180 simulated
+  seconds of `Talk::Free` conversation from a `Duplex` through two `Engine`s with `NetModel`
+  between them, and compute the metrics from the world's `Truth`. One test per scenario row. Add
+  `cargo test -p cv-sim --release` to `check.sh`.
 - **Done when**: every scenario meets its thresholds on the mean of seeds 0, 1 and 2; the test
-  prints a table in the format of appendix B; the whole file runs in under 60 s in release mode.
+  prints a table in the format of appendix B, next to the reference values that `07` section 3
+  lists; the whole file runs in under 60 s in release mode.
   If a threshold cannot be met, stop and follow the rule on thresholds in `AGENTS.md`. Check
   passes.
 
@@ -878,8 +998,10 @@ Goal: prove in a real Discord call that the gate removes the echo.
   3. `SimBackend`: `open_render`, `open_loopback`, `rendered`, `set_render_ppm` and `route` as in
      the contract.
 - **Done when**: the Windows type-check passes; `SimBackend` tests at `Fast` pace: a tone goes
-  from a capture device through an `OutputQueue` to a render device with a 200 ppm offset for 5
-  simulated minutes without underruns, and `rendered` holds the tone; a `route` to an input with
+  from a capture device through an `OutputQueue` to a render device that is 200 ppm slow
+  (`set_render_ppm` with -200) for 5 simulated minutes without underruns, and `rendered` holds
+  the tone; with the device 200 ppm fast the queue reports underruns instead; a `route` to an
+  input with
   20 ms delay and -6 dB arrives in that input's frames 20 ms later and 6.0 ± 0.1 dB lower; a
   `route` to a loopback is heard by a loopback stream on that output. Check passes. The Windows
   part is "built, not validated (H1)".
@@ -894,15 +1016,17 @@ Goal: prove in a real Discord call that the gate removes the echo.
   `OutFrame`s, and `stop_render` closes it. Neither restarts capture. Parameters arrive through
   the params queue (`set_params`).
 - **Done when**: tests with `SimBackend`: starting and stopping render keeps the capture frame
-  counter continuous; with the gate disabled a tone passes from `a-mic` to `a-cable`, late by the
-  engine's delay plus the queue target, within 30 ms; `set_params` with bypass takes effect within
-  3 frames; `assert_no_alloc` on the sink. One plumbing test at real-time pace: two runners, a
+  counter continuous; with the gate disabled a tone passes from `a-mic` to `a-cable` 30 to 60 ms
+  late (expected 40 ms: the engine's 30 ms, and one tick in the queue, because the simulated
+  sound card plays a frame one tick after it was pushed); `set_params` with bypass takes effect
+  within 3 frames; `assert_no_alloc` on the sink after one warm-up frame. One plumbing test at
+  real-time pace: two runners, a
   `Duplex` world at -12 dB coupling, peers on localhost with filled trust stores, parameters from
   `cv_sim::calib_sim` for the same world, 30 seconds of `Talk::Free`. It must show `partner_mode`
   for at least 95% of frames after the first second, and the gate open in at most 5% of
   bleed-only frames. The pure simulation gives about 0% for this world and about 40% when the
   partner's reports are missing, so 5% tells "wired correctly" from "not wired" and leaves room
-  for a busy CI machine. Check passes.
+  for a busy CI machine. The file runs in under 60 s. Check passes.
 
 ### M7-T3 Controller, part 2: mic chain
 
@@ -911,19 +1035,24 @@ Goal: prove in a real Discord call that the gate removes the echo.
 - **Files**: `crates/cv-app/src/{app.rs,chain.rs,session.rs}`, `crates/cv-rig/src/lib.rs`,
   `crates/cv-rig/tests/chain.rs`.
 - **Do**: mode `process`; `select_output`; `cable_present`; `set_chain` (preset, noise
-  suppression, gate, bypass, output volume, stale policy, Advanced overrides) through
+  suppression, gate, bypass, output volume, stale policy, queue size, Advanced overrides) through
   `params_for`; new parameters whenever the profile, the chain settings, the link state or
-  `norm_offset_db` change; the gate forced open during calibration; `chain.partner_mode_active`;
-  session statistics from telemetry and the queue counters. The rig gains the outputs `a-cable`
+  `norm_offset_db` change, published as `chain.effective`; the gate forced open during
+  calibration; `chain.partner_mode_active`; every field of `session` from telemetry, the engine
+  counters and the queue counters. The rig gains the outputs `a-cable`
   and `b-cable`, named "CABLE Input (VB-Audio Virtual Cable)".
 - **Done when**: rig tests at real-time pace: `set_mode process` without an output device stays
-  in `monitor` with `CABLE_MISSING`; with the cable present both controllers reach `process`, and
+  in `monitor` with `CABLE_MISSING`; after each controller chose its own cable with
+  `select_output` (by ID: the rig's two cables have the same name) both reach `process`, and
   after a calibration `chain.partner_mode_active` is true on both; cutting the link turns it
   false within 1 s while the gate keeps working on the static threshold; at -12 dB coupling, A
-  talking alone for 10 s leaves B's cable output silent in at least 95% of those frames, and not
-  silent with `bypass`; changing the preset changes `c_hi_db` in the parameters the runner
-  received; after A's simulated input volume is lowered by 6 dB, A's own speech still passes;
-  `session.blocked_partner_s` grows on B while A talks. Check passes.
+  talking alone for 10 s (through the rig's talk handle) leaves B's cable output silent in at
+  least 95% of those frames, and not silent with `bypass` (silent: a rendered frame under
+  -75 dBFS; the room noise alone is -68); changing the preset changes
+  `chain.effective.c_hi_db`; the output volume follows section 1.4 (null gives the calibrated
+  value, a number replaces it); after A's simulated input volume is lowered by 6 dB, A's own
+  speech still passes; `session.blocked_partner_s` grows on B while A talks, and
+  `session.bypass_used` turns true. The file runs in under 150 s. Check passes.
 
 ### M7-T4 Latency test
 
@@ -932,29 +1061,41 @@ Goal: prove in a real Discord call that the gate removes the echo.
 - **Files**: `crates/cv-core/src/latency.rs`, `crates/cv-app/src/latency.rs`,
   `crates/cv-rig/src/lib.rs`, `crates/cv-rig/tests/latency.rs`.
 - **Do**: `cv_core::latency::estimate(mic: &[f32], cable: &[f32]) -> Option<u32>` in milliseconds,
-  on 1 ms envelopes; `None` when the microphone signal holds no speech. The controller part:
-  `run_latency_test` as in `05` section 1.9. The rig gains an input `a-cable-out`, named "CABLE
-  Output (VB-Audio Virtual Cable)", fed by a `route` from `a-cable` with a 20 ms delay.
+  on 1 ms envelopes; `None` when the microphone signal holds no speech. The latency queue and
+  its flag in the runner: while a test runs, the microphone's sink and the second capture stream
+  each push the ten 1 ms levels of every frame. The controller part: `run_latency_test` as in
+  `05` section 1.9. The rig gains an input `a-cable-out`, named "CABLE Output (VB-Audio Virtual
+  Cable)", fed by a `route` from `a-cable` with a 20 ms delay.
 - **Done when**: the pure test recovers delays of 40, 72 and 150 ms within 2 ms from synthetic
-  envelopes with noise, and returns `None` for silence; the rig test reports the 20 ms of the
-  route plus the engine's 30 ms plus the queue target of 20 ms, within 12 ms; without the cable
-  device the test ends with `LATENCY_NO_CABLE`. Check passes.
+  envelopes with noise, and returns `None` for silence; the rig test reports 60 ms within 12 ms
+  (the 20 ms of the route, the engine's 30 ms, and one tick of 10 ms in the queue); a virtual
+  user who stays silent gives `LATENCY_NO_SPEECH`; without the cable device the test ends with
+  `LATENCY_NO_CABLE`; `assert_no_alloc` on the sink with the latency flag set. The file runs in
+  under 60 s. Check passes.
 
 ### M7-T5 `cv-probe run` and `latency`
 
 - **Needs**: M7-T4, M5-T5.
 - **Spec**: `07` section 5.3 and protocol H1; `05` sections 6 (`A-DISCORD-CHAIN`) and 7.
 - **Files**: `crates/cv-probe/src/{cmd_run.rs,cmd_latency.rs}`, `crates/cv-probe/tests/two_copies.rs`.
-- **Do**: `run [--out-device <part of the name>] [--preset strict|balanced|relaxed] [--no-ns] [--trace <minutes>]`
+- **Do**: `run [--out-device <part of the name or ID>] [--preset strict|balanced|relaxed] [--no-ns] [--trace <minutes>]`
   starts the mic chain, prints the Discord settings text, then one status line twice a second:
   own level, partner level, gate state and reason, smart or plain mode, queue events. Keys: `b`
-  bypass, `1` `2` `3` presets, `q` quit. On exit it prints the session counters and writes the run
-  report. If the output device is missing it prints the VB-CABLE instructions and exits with code
-  2. `latency` runs the latency test and prints "The mic chain adds about N ms."
-- **Done when**: an in-process rig test runs `run` on both virtual PCs for 5 seconds, presses `b`
-  twice and then `q` through the scripted terminals, and finds the counters, the preset and
-  "Bypass used: yes" in both run reports; `run` without the cable device returns 2 and prints the
-  VB-CABLE address; `latency` prints a number within 12 ms of the rig's value; check passes; CI
+  bypass, `1` `2` `3` presets, `l` latency test (prints "Say a few words now." and then "The mic
+  chain adds about N ms."), `q` quit. On exit it prints the session counters from `session` and
+  writes the run report. With `--trace` it records a trace for that many minutes from the start.
+  If the output device is missing it prints the VB-CABLE instructions and exits with code 2.
+  `latency` is the same test as a command of its own, for when `run` is not running: it starts
+  the mic chain, runs the test, prints the line and exits. Two copies of `cv-probe` must not run
+  on one PC at the same time; the second one finds the instance lock taken and exits with code 2
+  and "Couple Voice is already running on this PC."
+- **Done when**: an in-process rig test runs `run --out-device a-cable --trace 1` and the same
+  for B with `b-cable`, for 8 seconds, presses `b` twice on both, `l` once on A (A's virtual user
+  talks; the rig has a cable capture device for A only) and then `q` on both through the scripted
+  terminals, and finds the counters, the preset and "Bypass used: yes" in both run reports, a
+  latency within 12 ms of 60 ms in A's, and a trace file from each; `run`
+  without the cable device returns 2 and prints the VB-CABLE address; `latency` as its own
+  command prints a number within 12 ms of 60 ms. The file runs in under 150 s. Check passes; CI
   uploads the new `cv-probe.exe`.
 
 ### M7-T6 Hand over H1 (**STOP**)
@@ -971,11 +1112,12 @@ Goal: prove in a real Discord call that the gate removes the echo.
 
 - **Needs**: the user's report from H1.
 - **Spec**: `07`, protocol H1 (pass criteria) and gate G2.
-- **Files**: `docs/validation/H1-<date>.md`; `testdata/traces/H1-*.cvtrace` if the user sent
-  traces; `05-app-and-ui-spec.md` and `crates/cv-core/src/advice.rs` if Discord's setting names
-  differ; `09-decisions.md` (answers to Q5, Q6 and Q7).
-- **Do**: write the validation note: each answer of the friend, the latency numbers, the counters
-  of the run reports, pass or fail per criterion. Correct the Discord settings text if the user
+- **Files**: `docs/validation/H1-<date>.md`; `testdata/traces/H1-*.cvtrace`;
+  `05-app-and-ui-spec.md` and `crates/cv-core/src/advice.rs` if Discord's setting names differ;
+  `09-decisions.md` (answers to Q5, Q6 and Q7).
+- **Do**: commit the traces. Write the validation note: each answer of the friend, the latency
+  numbers, the counters of the run reports, what the user said about the game and its anti-cheat,
+  pass or fail per criterion. Correct the Discord settings text if the user
   saw other names. Fix what failed, or add tasks for it to `STATUS.md`. Present gate G2 with a
   recommendation.
 - **Done when**: the note is committed and the user has answered G2.
@@ -993,14 +1135,16 @@ Goal: the same functions in a window a non-developer can use.
 - **Files**: `crates/cv-app/src/{app.rs,advice_actions.rs,settings.rs}`, `crates/cv-rig/tests/app.rs`.
 - **Do**: `apply_advice` and `undo_advice` (the volume search of section 1.6, the stored previous
   value, the `applied` flag); `set_settings`; `config.json` saved 500 ms after the last change;
-  the `stale` flag of a profile; `export_diagnostics` answers with a notice until M8-T8. After
-  this task every command of section 2.3 except the call check commands is handled.
+  the `stale` flag of a profile. After this task every command of section 2.3 is handled, except
+  `export_diagnostics` (M8-T8) and the call check commands (M9-T2), which still answer with
+  `NOT_AVAILABLE`.
 - **Done when**: rig tests: `apply_advice` for `A-GAIN-LOW` on a quiet simulated microphone
   raises the simulated volume by the advised amount within 0.5 dB, `undo_advice` restores the old
   value exactly, and the gate thresholds follow through `norm_offset_db`; a changed setting is in
   `config.json` after 1 s and survives a restart; a profile whose `created_utc` is 91 days old is
-  `stale`; a table test sends every `Command` once and none is dropped without a state change or
-  a notice. Check passes.
+  `stale`; a table test sends every `Command` once, in a state where it applies and in one where
+  it does not, and each gives a state change or a notice (`NOT_AVAILABLE` when it does not
+  apply). The file runs in under 120 s. Check passes.
 
 ### M8-T2 TypeScript bindings
 
@@ -1061,12 +1205,16 @@ Goal: the same functions in a window a non-developer can use.
 - **Needs**: M8-T4.
 - **Spec**: `05` section 5 (Calibrate, Results) and section 6.
 - **Files**: `app/src/screens/{Calibrate.tsx,Results.tsx}`, `app/tests/e2e/{calibrate,results}.spec.ts`.
-- **Do**: the checklist page, the step page for talker and listener, the failure page, the
-  incoming request; Results with the two columns and the advice cards.
+- **Do**: the checklist page, the step page for talker and listener, the failure page in its
+  host and guest forms, the incoming request; Results with the two columns and the advice cards,
+  whose buttons act by the action's kind.
 - **Done when**: tests for `cal-incoming`, `cal-countdown-i-talk`, `cal-recording-partner-talks`,
   `cal-step-failed`, `results-excellent`, `results-good` and `results-poor`; the countdown ring
-  moves with `ms_left`; advice buttons send `apply_advice` and then show Undo; screenshots
-  reviewed. Check passes.
+  moves with `ms_left`; `cal-step-failed` shows Retry and Cancel, and the same fixture with
+  `i_decide` false shows "Waiting for" and no Retry; a `change_volume` button sends
+  `apply_advice` and then shows Undo, an `open_mic_chain` button opens the Mic chain screen and
+  sends nothing, a `start_calibration` button sends `start_calibration`; the Separation line
+  shows `sep_typ`; screenshots reviewed. Check passes.
 
 ### M8-T7 Screens: Mic chain, Settings
 
@@ -1095,8 +1243,8 @@ Goal: the same functions in a window a non-developer can use.
   the state, and it contains nothing shaped like audio samples (the test walks the JSON and fails
   on any array longer than 2000 numbers) and no private key; a trace started with `start_trace`
   and stopped with `stop_trace` is accepted by `TraceReader` and replays with
-  `cv_core::trace::replay`; the screen test clicks both buttons and sees the commands. Check
-  passes.
+  `cv_core::trace::replay`; the screen test clicks both buttons and sees the commands. The rig
+  file runs in under 90 s. Check passes.
 
 ### M8-T9 Interface review pass
 
@@ -1150,19 +1298,25 @@ Goal: the remaining functions, and a long session on the real PCs.
 - **Needs**: M9-T1, M8-T1, M8-T5, M7-T1.
 - **Spec**: `05` sections 1.8 and 5 (Call check); `04` section 5.4.
 - **Files**: `crates/cv-core/src/control.rs` (the five `check_*` messages),
-  `crates/cv-app/src/callcheck.rs`, `crates/cv-rig/src/lib.rs`, `crates/cv-rig/tests/callcheck.rs`,
+  `crates/cv-app/src/callcheck.rs`, `crates/cv-app/tests/callcheck_flow.rs`,
+  `crates/cv-rig/src/lib.rs`, `crates/cv-rig/tests/callcheck.rs`,
   `app/src/screens/CallCheck.tsx`, `app/tests/e2e/callcheck.spec.ts`.
 - **Do**: the flow as a state machine without I/O, like the calibration orchestrator, and the
   controller part that opens and closes the loopback stream. The screen, and its button on Home.
   The rig gains "Discord": a `route`
   from each cable output to the loopback of the other PC's headphones, 180 ms late. Its virtual
   users follow `call_check`.
-- **Done when**: rig tests at -18 dB coupling: with B's chain in `bypass`, A's round ends in
-  `fail` with an echo level within 3 dB of A's own level plus the coupling, and a delay within
-  30 ms of the route delay plus the chain delay; with B calibrated and its gate on, A's round
-  ends in `pass`; a guest who declines gives `CHECK_DECLINED`; a virtual user who stays silent
-  gives `no_speech`, and the retry works; screen tests for `call-check-incoming`,
-  `call-check-pass` and `call-check-fail`; screenshots reviewed. Check passes.
+- **Done when**: flow tests on virtual time, without network or audio (two flow machines fed
+  with synthetic level series): both rounds in order; a guest who declines gives
+  `CHECK_DECLINED`; `no_speech` in a round, then the host's retry repeats that round only, and
+  only the host's state has `i_am_host`; a missing result gives `CHECK_TIMEOUT`; a lost link
+  ends the check. Rig tests at -18 dB coupling: with B's chain in `bypass`, A's round ends in
+  `fail` with an echo level within 3 dB of A's `own.normal.raw.p50` (from its profile) plus the
+  coupling, and a delay within 30 ms of 220 ms (the route's 180 ms, the engine's 30 ms and one
+  tick in the queue); with B calibrated and its gate on, A's round ends in `pass`; a loopback
+  device that was removed gives `CHECK_LOOPBACK_FAILED`. Screen tests for `call-check-incoming`,
+  `call-check-pass` and `call-check-fail`; screenshots reviewed. The rig file runs in under
+  150 s. Check passes.
 
 ### M9-T3 Tray, autostart, window lifetime
 
@@ -1191,8 +1345,9 @@ Goal: the remaining functions, and a long session on the real PCs.
 - **Needs**: the user's report from H3.
 - **Spec**: `07`, protocol H3 (pass criteria); `01` section 5 (NFR-2, NFR-3, NFR-6).
 - **Files**: `docs/validation/H3-<date>.md`; `09-decisions.md` (answer to Q7).
-- **Do**: write the note: the call check results, the counters from both diagnostics files, and
-  processor and memory use against their targets. Fix what failed, or add tasks for it.
+- **Do**: write the note: the call check results, the counters from both diagnostics files,
+  processor and memory use against their targets, and what the user said about the game and its
+  anti-cheat. Fix what failed, or add tasks for it.
 - **Done when**: the note is committed and every failed criterion has a fix, a task or a decision.
 
 ---

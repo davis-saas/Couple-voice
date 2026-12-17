@@ -68,15 +68,26 @@ comparing its fingerprint with `peers.json`.
 
 Who dials:
 
-- The user pressed Connect on a discovered or typed address: that copy dials.
-- Automatic reconnection to a trusted partner: the copy with the smaller `instance_id` (string
-  comparison) dials. The other only accepts.
+- **The user pressed Connect** on a discovered or typed address: that copy dials.
+- **At start**: a copy that has trusted partners dials the most recently seen one, once, at its
+  last known address. Its ID does not matter.
+- **On discovery**: when discovery reports a trusted partner and no link is up, the copy dials the
+  reported address. Its ID does not matter.
+- **After a drop**: when a trusted link closes for any reason except `bye`, the copy with the
+  smaller `instance_id` (string comparison) redials after 0.5, 1, 2, 5 seconds and then every
+  5 seconds, at the last known address and any newer address from discovery. The other copy only
+  accepts.
 - If two connections to the same peer exist, keep the one dialled by the smaller `instance_id` and
   close the other with reason `duplicate`.
 
-Reconnection: after a trusted link closes for any reason except `bye`, the dialling side retries
-after 0.5, 1, 2, 5 seconds and then every 5 seconds, using the last known address and any newer
-address from discovery.
+A copy always accepts a connection from a trusted partner while it has no link.
+
+The address a copy stores for a partner is the address the last link came from or went to. One
+socket both dials and accepts, so it is also the address to dial.
+
+Stay disconnected: after the local user pressed Disconnect, the copy does not dial on its own
+(not at discovery, not after a drop) until the user presses Connect, a trusted partner connects
+to it, or the app restarts.
 
 Windows shows a firewall prompt the first time the app listens. The user must allow private
 networks. The README and the first-run screen say so.
@@ -91,23 +102,28 @@ ignored and logged. Every message has `t` (type).
 
 | `t` | Direction | Fields | Meaning |
 |---|---|---|---|
-| `hello` | Both, first message | `proto` (1), `app_version`, `instance_id`, `name`, `mic: {id_hash, name}` or null, `mode` (`off`, `monitor`, `process`) | Introduces the sender |
+| `hello` | Both, first message | `proto` (1), `app_version`, `instance_id`, `name`, `mic: {id_hash, name}` or null, `mode` (`off`, `monitor`, `process`), `trusted` (the sender has the receiver's fingerprint in its `peers.json`) | Introduces the sender |
 | `device_changed` | Both | `mic: {id_hash, name}` or null | The sender picked another microphone |
 | `mode_changed` | Both | `mode` | |
 | `ping` | Both | `id`, `t_ms` | Sent every 2 seconds |
 | `pong` | Both | `id`, `t_ms` (copied) | |
-| `bye` | Both | `reason` | Sender is closing on purpose. No reconnection |
+| `bye` | Both | `reason`: `quit`, `disconnect` or `forget` | Sender is closing on purpose. The receiver does not redial. It shows `NET_PARTNER_LEFT` and waits: the link comes back when the sender starts again or either user presses Connect |
 
 If `proto` differs, both sides show "Your partner runs a different version" and close with reason
 `version`.
 
-Until the peer is trusted, only `hello`, the `pair_*` messages, `ping`, `pong` and `bye` are
-accepted, and level reports are ignored.
+A link is trusted when both `hello` messages say `trusted: true`. Until then, only `hello`, the
+`pair_*` messages, `ping`, `pong` and `bye` are accepted, and level reports are ignored.
+
+`bye` is sent when the app quits (`quit`), when the user presses Disconnect (`disconnect`) and
+when the user removes the partner (`forget`).
 
 ### 5.2 Pairing messages
 
-Run once, when a link is up and the peer's fingerprint is not in `peers.json`. `I` is the side that
-dialled, `R` the other. `fpI` and `fpR` are the two certificate fingerprints as seen in the TLS
+Run when a link is up and at least one `hello` said `trusted: false`. This covers the first
+contact and the case where one user removed the other: the side that still has the old entry
+treats the link as untrusted too, and replaces the entry when the pairing succeeds. `I` is the
+side that dialled, `R` the other. `fpI` and `fpR` are the two certificate fingerprints as seen in the TLS
 handshake. `||` joins bytes.
 
 | Step | Message | Content |
@@ -138,10 +154,10 @@ The host is the side whose user pressed Start. `session` is a random 8-character
 | `t` | Direction | Fields | Meaning |
 |---|---|---|---|
 | `cal_start` | Host → guest | `session`, `steps: [{id, talker: "host"\|"guest"\|"none", duration_ms}]`, `countdown_ms`, `text_id` | Ask to begin. The guest's app shows the wizard |
-| `cal_ready` | Guest → host | `session`, `ok`, `reason` if not ok | Guest is ready (microphone chosen, stream running) or refuses (`busy`, `no_mic`) |
+| `cal_ready` | Guest → host | `session`, `ok`, `reason` if not ok | The guest's user accepted and the guest is ready (microphone chosen, stream running), or it refuses: `declined` (the user chose Not now), `busy` (another test is running), `no_mic` |
 | `cal_step` | Host → guest | `session`, `id`, `starts_in_ms`, `duration_ms` | Both start the countdown now. Sent again for a repeated step |
-| `cal_step_result` | Both | `session`, `id`, `ok`, `errors: [code]`, `warnings: [code]`, `summary` (the per-step statistics of section 3 of the DSP spec) | Sent when a step's analysis is done |
-| `cal_abort` | Both | `session`, `reason` | Either user cancelled, or the link dropped |
+| `cal_step_result` | Both | `session`, `id`, `ok`, `errors: [code]`, `warnings: [code]`, `summary` | Sent when a step's analysis is done. `summary` is the sender's statistics for the step, tagged by kind: `noise` (DSP spec 3.2), `own` (3.3) or `bleed` (3.4, with the step's lag); null when the step failed before any could be computed |
+| `cal_abort` | Both | `session`, `reason`: `cancelled`, `timeout` or `mic_lost` | A user cancelled, a step timed out, or a microphone stream stopped. A dropped link aborts on both sides without a message (`link_lost`) |
 | `cal_summary` | Both | `session`, `half` (this side's `me` block of the profile) | Sent after the last step passed on both sides |
 
 Flow:
@@ -149,9 +165,14 @@ Flow:
 1. Host sends `cal_start`. Guest answers `cal_ready`.
 2. For each step: host sends `cal_step`. Both count down `starts_in_ms`, record for
    `duration_ms`, analyse, and send `cal_step_result`.
-3. If either result has `ok: false`, the host's interface offers Retry (sends the same `cal_step`
-   again) or Cancel (`cal_abort`). `CAL_LISTENER_NOT_SILENT` also offers Continue.
+3. If either result has `ok: false`, the host decides. Its interface offers Retry (sends the same
+   `cal_step` again) or Cancel (`cal_abort`); `CAL_LISTENER_NOT_SILENT` also offers Continue (the
+   host goes on to the next step). The guest's interface shows what failed and "Waiting for
+   <host's name>". The guest can still cancel.
 4. After the last step, both send `cal_summary`, build the full profile, and save it.
+
+Before the first step, on `cal_ready` with `ok: true`, both sides set their `norm_offset_db` to 0
+(DSP spec 2.4).
 
 Timing: the countdown starts when the message arrives. The few milliseconds of network delay are
 covered by the 300 ms that the analysis trims from each end of a step. If no `cal_step_result`
@@ -177,8 +198,9 @@ listens to its own Discord playback. `session` is a random 8-character string.
 Flow: `check_start`, `check_ready`; `check_round` with `talker: host`, then `check_result` from the
 host; `check_round` with `talker: guest`, then `check_result` from the guest. Both PCs then show
 both results. If no `check_result` arrives within `duration_ms + 5 s`, the check ends with
-`CHECK_TIMEOUT`. A round that ended in `no_speech` can be repeated by sending its `check_round`
-again.
+`CHECK_TIMEOUT`. A round that ended in `no_speech` can be repeated: the host sends its
+`check_round` again when the host's user presses Try again. The guest's interface shows "Waiting
+for <host's name>".
 
 ## 6. Level reports
 
@@ -196,12 +218,12 @@ Format in `03-dsp-spec.md`, section 4.6.
 
 ## 7. Failure behaviour
 
-| Event | Engine | Interface |
+| Event | Engine | Interface (`link` in `AppState`) |
 |---|---|---|
-| No report for 100 ms | Gate uses the static threshold | "Link slow" after 1 s |
-| Connection idle timeout (5 s) | Stays on the static threshold | "Reconnecting…" |
-| Partner sent `bye` | Stays on the static threshold | "Partner closed the app" |
-| Reconnected | Partner-aware again from the first report | "Connected" |
+| No report for 100 ms | Gate uses the static threshold | After 1 s: `connected` with `reports_ok` false, shown as "Connected, updates delayed" |
+| Connection idle timeout (5 s) | Stays on the static threshold | `reconnecting`, shown as "Reconnecting…" |
+| Partner sent `bye` | Stays on the static threshold | `idle`, with the notice `NET_PARTNER_LEFT` |
+| Reconnected | Partner-aware again from the first report | `connected` |
 | Partner changed microphone | Loads the matching profile, or static threshold with a banner | "New microphone on partner's PC. Calibrate to use the smart gate." |
 
 ## 8. Security notes

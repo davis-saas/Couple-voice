@@ -74,9 +74,18 @@ L_raw = raw_db - norm_offset_db
 L_det = det_db - norm_offset_db
 ```
 
-`L_raw` and `L_det` are what the gate uses and what goes into level reports. The controller reads
-the endpoint volume once a second and sends a new `norm_offset_db` when it changes. If the
-absolute offset exceeds 6 dB, the app suggests a new calibration.
+The front end applies the shift. Everything after it carries `L_raw` and `L_det`: level reports,
+the gate, telemetry, traces and meters. `peak_db` and `clipped` are never shifted. Telemetry also
+carries the `norm_offset_db` that was applied, so the measured level is `L + norm_offset_db`.
+
+The controller reads the endpoint volume once a second and sends a new `norm_offset_db` when it
+changes. If the absolute offset exceeds 6 dB, the app suggests a new calibration.
+
+When a calibration starts, both PCs set `norm_offset_db` to 0 and note the current endpoint volume
+as the calibration volume; the new profile stores it as `endpoint_level_db`. For the length of a
+calibration, measured and shifted levels are therefore the same, on both sides of the link. If the
+calibration is aborted, the offset of the old profile comes back. The solo check does not touch
+the offset; it analyses measured levels (`L + norm_offset_db`).
 
 ### 2.5 Running maximum
 
@@ -102,10 +111,17 @@ the analysis. Both PCs stay in Monitor or Process mode throughout, so level repo
 The lengths are the defaults of `CalTiming { countdown_ms: 3000, silence_ms: 5000, normal_ms: 10000,
 loud_ms: 6000 }`. The host sends them in `cal_start`. Only tests use other values.
 
-During each step each PC keeps, per frame: `L_raw`, `L_det`, `peak_db`, `vad`, and `E`, the partner
-envelope exactly as the engine computes it from the reports that have arrived (section 4.1). No
-clock synchronisation is needed, because each PC only compares its own microphone with the reports
-it received.
+During each step each PC keeps, per frame:
+
+- `L_raw`, `L_det`, `peak_db`, `vad`;
+- `E`, the partner envelope at that frame, exactly as the engine computes it from the reports that
+  have arrived (section 4.1);
+- `r`, the highest `det` level among the reports that arrived since the previous frame, or the
+  previous frame's `r` if none arrived (-120 before the first report).
+
+No clock synchronisation is needed, because each PC only compares its own microphone with the
+reports it received. During a calibration the volume offset is 0 (section 2.4), so these are
+measured levels.
 
 ### 3.2 Analysis of the silence step
 
@@ -141,23 +157,38 @@ Checks:
 
 | Condition | Result |
 |---|---|
-| `active_seconds < 3.0` (normal) or `< 2.0` (loud) | Fail `CAL_TOO_QUIET`: "We could not hear enough speech." |
+| `active_seconds` under 30% of the step's length (3.0 s of the 10 s normal step, 1.8 s of the 6 s loud step) | Fail `CAL_TOO_QUIET`: "We could not hear enough speech." |
 | `clipped_frames > 0` | Warning `CAL_CLIPPED` |
 | Loud step: `p50_det(loud) < p50_det(normal) + 3` | Warning `CAL_LOUD_NOT_LOUDER` |
 
 ### 3.4 Analysis for the listener
 
-For a step where the partner talks:
+For a step where the partner talks.
+
+The gate compares a frame with the envelope as it stands `w_ms` later (section 4.2). The analysis
+pairs frames the same way, so that the coupling it measures is the coupling the gate will see:
 
 ```
-talk   = E >= max(percentile(E, 95) - 25, -70)
+lag    = lag of this step, in frames (section 3.5)
+s      = clamp(lag + 1, 2, 6)            # the wait time for this lag, in frames
+Es[k]  = E[k + s]                        # the 300 ms left out at the end of a step leave room
+talk   = Es >= max(percentile(Es, 95) - 25, -70)
 valid  = talk and L_det >= n90_det + 6
-delta  = L_det - E                      # per frame
+delta  = L_det - Es                      # per frame
 ```
 
 Over `talk` frames, for both `raw` and `det`: bleed `p50`, `p90`, `p95`.
 
-Coupling, over `valid` frames of the normal and loud steps together:
+Checks, for each listener step on its own:
+
+| Condition | Result |
+|---|---|
+| `count(talk)` under 20% of the analysed frames of the step | Fail `CAL_NO_PARTNER_SIGNAL`: "We received no speech level from your partner." |
+| `percentile(delta[talk], 95) > -3` | Fail `CAL_LISTENER_NOT_SILENT`: "It looks like both of you made sound." The user may retry or continue |
+
+Coupling is computed once, after both listener steps (normal and loud) have passed, over the
+`valid` frames of the two steps together. Both steps are paired again with `s` from the final lag
+(section 3.5):
 
 ```
 if count(valid) >= 50:
@@ -165,27 +196,27 @@ if count(valid) >= 50:
     c_p50, c_p90, c_p95, c_p98 = percentiles of delta
 else:
     measurable = false                  # bleed is below this microphone's noise floor
-    c_p50 = c_p90 = c_p95 = c_p98 = n99_det - percentile(E[talk] of the loud step, 95)
+    c_p50 = c_p90 = c_p95 = c_p98 = n99_det - percentile(Es[talk] of the loud step, 95)
 ```
-
-Checks:
-
-| Condition | Result |
-|---|---|
-| `count(talk) < 200` | Fail `CAL_NO_PARTNER_SIGNAL`: "We received no speech level from your partner." |
-| `percentile(delta[talk], 95) > -3` | Fail `CAL_LISTENER_NOT_SILENT`: "It looks like both of you made sound." The user may retry or continue |
 
 ### 3.5 Report lag
 
-How late the partner's reports arrive compared with the bleed they describe. For each listener
-step build `r[k]` = the highest report level that arrived during frame `k` (or the previous value
-if none arrived). Convert `L_det` and `r` to linear power, subtract the means, and compute the
-normalised cross-correlation for lags -5 to +10 frames. `lag_frames` is the lag with the highest
-value, positive when reports arrive after the bleed. `lag_ms = 10 * lag_frames`. Use the median
-over the listener steps.
+How late the partner's reports arrive compared with the bleed they describe. For one listener
+step, with `x` = `L_det` and `y` = `r`, both as linear power with their means subtracted:
 
 ```
-w_ms = clamp(10 * (lag_frames + 1), 20, 60)
+c(d) = sum over k of x[k] * y[k + d]  /  sqrt(sum of x[k]^2 * sum of y[k]^2)     for d = -5 .. +10
+lag  = the d with the highest c(d)          # positive: reports arrive after the bleed
+```
+
+`k` runs over the analysed frames of the step (after the 300 ms trim at both ends); `y` is taken
+from the whole recorded series, so `k + d` always exists. On a wired network `lag` is 0 or 1.
+
+The lag of a calibration is the larger of the lags of its two listener steps.
+
+```
+lag_ms = 10 * lag
+w_ms   = clamp(10 * (lag + 1), 20, 60)
 ```
 
 If `lag_ms > 40`, add advice `A-LINK-SLOW`.
@@ -214,21 +245,33 @@ are used only for advice about plain thresholds such as Discord's.
 
 ### 3.7 Verdict
 
-From `sep_worst`:
+Two numbers decide it. Conditions are checked from the top:
 
-| Band | Range | Meaning shown to the user |
+| Band | Condition | Meaning shown to the user |
 |---|---|---|
-| `excellent` | 18 dB or more | A plain threshold is enough |
-| `good` | 8 to 18 dB | Clean with the partner-aware gate. A plain threshold lets some of the partner through |
-| `workable` | -3 to 8 dB | Only the partner-aware gate separates you. Expect some cut-outs when you both talk |
-| `poor` | Below -3 dB | Too much bleed. Change the microphone position first |
+| `excellent` | `sep_worst >= 10` | A plain threshold is enough |
+| `good` | `sep_typ >= 12` | Clean with the partner-aware gate. A plain threshold lets some of the partner through |
+| `workable` | `sep_typ >= 2` | Only the partner-aware gate separates you. Expect some cut-outs when you both talk |
+| `poor` | Otherwise | Too much bleed. Change the microphone position first |
 
-These limits come from simulation. They are revised after H0b with real traces.
+`sep_worst` asks whether one fixed threshold fits between the partner's loudest bleed and your own
+quieter words. `sep_typ` asks how far your normal voice is above the partner's normal bleed. That
+decides how much of your speech the partner-aware gate cuts while you both talk. The interface
+shows `sep_typ` as "Separation".
+
+These limits come from simulation (appendix B). There a plain threshold let no bleed-only frames
+through from `sep_worst` 9.7 dB upwards and 1.7% at 8.7 dB. The partner-aware gate passed 99.4% of
+own-speech energy at `sep_typ` 12.1 dB and 92.0% at 2.1 dB. They are revised after H0b with real
+traces.
 
 ### 3.8 Profile
 
 Stored as JSON. `me` and `partner` have the same shape; each PC computes its own half and receives
 the other half in `cal_summary`.
+
+The complete example, with both halves, is `reference/profile_example.json`. Its `derived` blocks
+follow from its statistics by the formulas above, so it also serves as a test vector for 3.6 and
+3.7. Here is its `me` half (the `partner` half is left empty in this listing only):
 
 ```json
 {
@@ -237,25 +280,28 @@ the other half in `cal_summary`.
   "app_version": "0.1.0",
   "me": {
     "instance_id": "5cefea7440d1f2b0",
-    "mic": { "id_hash": "a1b2c3d4", "name": "Microphone (fifine Microphone)" },
+    "mic": {"id_hash": "a1b2c3d4", "name": "Microphone (fifine Microphone)"},
     "endpoint_level_db": -6.0,
-    "noise": { "raw": { "n50": -71.2, "n90": -69.8, "n99": -66.0 }, "det": { "n50": -88.0, "n90": -85.1, "n99": -80.4 } },
+    "noise": {"raw": {"n50": -71.2, "n90": -69.8, "n99": -66.0}, "det": {"n50": -88.0, "n90": -85.1, "n99": -80.4}},
     "own": {
-      "normal": { "raw": { "p10": -41.0, "p50": -29.5, "p90": -22.0, "peak_p10": -27.9 }, "det": { "p10": -42.0, "p50": -30.1, "p90": -22.4, "peak_p10": -28.3 }, "max_peak_db": -7.5, "clipped_frames": 0, "active_seconds": 7.4 },
-      "loud": { "...": "same shape" }
+      "normal": {"raw": {"p10": -41.0, "p50": -29.5, "p90": -22.0, "peak_p10": -27.9}, "det": {"p10": -42.0, "p50": -30.1, "p90": -22.4, "peak_p10": -28.3}, "max_peak_db": -7.5, "clipped_frames": 0, "active_seconds": 7.4},
+      "loud": {"raw": {"p10": -33.5, "p50": -22.0, "p90": -14.8, "peak_p10": -20.5}, "det": {"p10": -34.4, "p50": -22.6, "p90": -15.1, "peak_p10": -20.9}, "max_peak_db": -3.2, "clipped_frames": 0, "active_seconds": 4.6}
     },
     "bleed": {
-      "normal": { "raw": { "p50": -55.0, "p90": -49.0, "p95": -47.5 }, "det": { "p50": -56.0, "p90": -50.0, "p95": -48.6 } },
-      "loud": { "...": "same shape" }
+      "normal": {"raw": {"p50": -50.4, "p90": -44.3, "p95": -42.9}, "det": {"p50": -51.3, "p90": -45.2, "p95": -43.8}},
+      "loud": {"raw": {"p50": -43.1, "p90": -37.4, "p95": -36.1}, "det": {"p50": -44.0, "p90": -38.3, "p95": -36.9}}
     },
-    "coupling": { "measurable": true, "valid_frames": 812, "c_p50": -26.0, "c_p90": -22.9, "c_p95": -22.0, "c_p98": -21.1 },
+    "coupling": {"measurable": true, "valid_frames": 1088, "c_p50": -23.4, "c_p90": -20.1, "c_p95": -19.2, "c_p98": -18.3},
     "lag_ms": 10,
-    "derived": { "sep_worst": 12.4, "sep_typ": 19.9, "sep_worst_raw": 11.8, "sep_typ_raw": 19.5, "verdict": "good", "t_noise": -74.4, "t_static": -38.5, "t_block": -38.5, "t_static_raw": -37.9, "w_ms": 20, "out_gain_db": 6.1 },
-    "warnings": ["CAL_NOISY_ROOM"]
+    "derived": {"sep_worst": 8.6, "sep_typ": 15.1, "sep_worst_raw": 8.2, "sep_typ_raw": 14.8, "verdict": "good", "t_noise": -74.4, "t_static": -32.6, "t_block": -32.6, "t_static_raw": -32.0, "w_ms": 20, "out_gain_db": 6.1},
+    "warnings": []
   },
-  "partner": { "...": "same shape" }
+  "partner": { }
 }
 ```
+
+`endpoint_level_db` is the Windows input volume at calibration time (section 2.4). `warnings` holds
+the warning codes of the steps, without repeats.
 
 ## 4. Engine
 
@@ -284,6 +330,10 @@ link_ok = (now - last_arrival) <= STALE_MS * 1000
 ```
 
 If the window is full, replace the entry with the lowest level.
+
+Boundaries, with frames 10 ms apart and the last report arriving at `t0`: the report still counts
+at `now = t0 + 140 ms` and is dropped at `t0 + 150 ms` (for `H` = 150 ms); `link_ok` is still true
+at `t0 + 100 ms` and false from `t0 + 110 ms`.
 
 ### 4.2 Gate decision
 
@@ -391,8 +441,8 @@ Presets set three fields:
 | Preset | `c_hi_db` | `m_open_db` | `m_keep_db` | Simulated effect at -12 dB coupling |
 |---|---|---|---|---|
 | Strict (default) | `c_p98` | 4 | 2 | No bleed frames passed; 92% of own speech energy passes while both talk |
-| Balanced | `c_p95` | 3 | 1 | Between the two |
-| Relaxed | `c_p90` | 2 | 0 | 0.7% of bleed frames passed; 98% of own speech energy passes while both talk |
+| Balanced | `c_p95` | 3 | 1 | No bleed frames passed; 95% of own speech energy passes while both talk |
+| Relaxed | `c_p90` | 2 | 0 | About 1% of bleed frames passed; 98% of own speech energy passes while both talk |
 
 Stale policy (a setting in the controller, not in the engine): `keep_voice` (default) passes
 `t_static`; `block_partner` passes `t_block`.
@@ -418,18 +468,23 @@ bytes after the 18th.
 
 ### 4.7 Telemetry
 
-`Telemetry` is `Copy` and produced every frame: `frame`, `raw_db`, `det_db`, `peak_db`, `vad`,
-`e_db`, `p_db`, `t_open_db`, `gate` (closed, open, hold), `reason` (none, noise, partner,
-threshold, bypass), `gain`, `partner_mode`, `link_ok`, `reports_in` (count since the last frame),
-`clipped`.
+`Telemetry` is `Copy` and produced every frame: `frame`, `raw_db` and `det_db` (these are `L_raw`
+and `L_det`, after the shift of section 2.4), `norm_offset_db`, `peak_db`, `vad`, `e_db`, `r_db`
+(`r` of section 3.1), `p_db`, `t_open_db`, `gate` (closed, open, hold), `reason` (none, noise,
+partner, threshold, bypass), `gain`, `partner_mode`, `link_ok`, `reports_in` (count since the last
+frame), `clipped`.
+
+The level fields describe the frame that the noise suppressor has just finished. `e_db`, `r_db`
+and `link_ok` are the values now. The gate fields describe the frame that is leaving the delay
+line, `w_ms` older; `frame` is that frame's index, counted from the first frame the engine saw.
 
 `EngineCounters`: `frames`, `opens`, `frames_open`, `frames_closed_noise`,
 `frames_closed_partner`, `frames_closed_threshold`, `reports_received`, `reports_lost` (from
 sequence gaps), `stale_events`, `late_raises`.
 
 `late_raises` counts a specific symptom of a slow link: the gate opened on a frame, and within the
-next 50 ms `P` rose so far that the same frame would not have opened it. More than 5 per minute
-triggers advice to raise `w_ms`.
+next 50 ms `P` rose so far that the same frame would not have opened it. Version 1 only counts
+it: the number is in the run report and in diagnostics, and no advice is derived from it.
 
 ## 5. Output queue (drift buffer)
 
@@ -457,6 +512,12 @@ Crossfade: `out[i] = discarded[i] * (1 - i/240) + next[i] * (i/240)` for `i` in 
 
 A push onto a full ring drops the new frame and counts `overruns`.
 
+The two directions behave differently. When the render device is slower than capture, frames pile
+up: silent frames are dropped, and with sound that never pauses the `q >= 5` rule splices. When the
+render device is faster, the queue drains: silent frames are inserted, and with sound that never
+pauses it runs empty, which is an underrun followed by priming. Speech through a gate pauses many
+times a minute, so in normal use only the silent drops and inserts happen.
+
 Expected behaviour at 100 ppm drift: one silent drop or insert every 100 seconds, no audible
 event. `underruns`, `overruns` and `overrun_splices` should stay at 0 in normal use and are shown
 in diagnostics.
@@ -468,7 +529,8 @@ the list is returned in this order. `context` holds what is known outside the pr
 VB-CABLE is present, whether the mic chain is on, the current endpoint volume range.
 
 Each `Advice` has `id`, `severity` (`important`, `suggested`, `info`), `values` (the numbers used
-in the text) and an optional `action`. Text templates are in `05-app-and-ui-spec.md`.
+in the text) and an optional `action`. An action has a kind: `ChangeInputVolumeDb(delta)`,
+`OpenMicChain` or `StartCalibration`. Text templates are in `05-app-and-ui-spec.md`.
 
 | ID | Condition | Severity | Values | Action |
 |---|---|---|---|---|
@@ -476,11 +538,11 @@ in the text) and an optional `action`. Text templates are in `05-app-and-ui-spec
 | `A-GAIN-LOW` | No `A-CLIP`, and `own.normal.raw.p50 < -36` | suggested | `raise_db = min(-26 - p50, max_db - level_db, -6 - own.loud.max_peak_db)`, only if `raise_db >= 2` | `ChangeInputVolumeDb(+raise_db)` |
 | `A-GAIN-HIGH` | No `A-CLIP`, and `own.loud.raw.p90 > -9` | suggested | `reduce_db = own.loud.raw.p90 + 12` | `ChangeInputVolumeDb(-reduce_db)` |
 | `A-NOISE` | `noise.raw.n90 > -50` | info | `n90` | |
-| `A-PLACE` | Verdict `good`, `workable` or `poor` | important for `workable` and `poor`, suggested for `good` | `need_db = 18 - sep_worst`, `factor = 10^(need_db/20)` | |
+| `A-PLACE` | Verdict `good`, `workable` or `poor` | important for `workable` and `poor`, suggested for `good` | For `workable` and `poor`: `target = good`, `sep_db = sep_typ`, `need_db = 12 - sep_typ`. For `good`: `target = excellent`, `sep_db = sep_worst`, `need_db = 10 - sep_worst`. Both: `factor = max(2, round(10^(need_db/20)))` | |
 | `A-AIM` | Same as `A-PLACE` | Same | | |
 | `A-HEADSET` | Verdict `poor` | suggested | | |
-| `A-USE-CHAIN` | Verdict `good` or `workable`, mic chain off | important | | `OpenMicChain` |
-| `A-PLAIN-THRESHOLD` | Verdict `excellent`, mic chain off | info | `t_static_raw` | |
+| `A-USE-CHAIN` | Verdict `good` or `workable`, mic chain off | important | `bleed_loud = bleed.loud.raw.p95`, `own_low = own.normal.raw.peak_p10` | `OpenMicChain` |
+| `A-PLAIN-THRESHOLD` | Verdict `excellent`, mic chain off | info | `sep_worst`, `t_static_raw` | |
 | `A-LINK-SLOW` | `lag_ms > 40` | suggested | `lag_ms`, `w_ms` | |
 | `A-MUTE-EACH-OTHER` | Always | info | | |
 | `A-DISCORD-CHAIN` | Mic chain on | info | | |
@@ -488,6 +550,9 @@ in the text) and an optional `action`. Text templates are in `05-app-and-ui-spec
 
 Gain changes do not change separation. They only keep levels healthy. The text for `A-PLACE` says
 so, because users expect "turn it down" to help.
+
+`factor` is the distance ratio for `need_db` when level falls 6 dB per doubling of distance: 6 dB
+gives 2, 10 dB gives 3, 14 dB gives 5. A `need_db` under 1 is shown as 1.
 
 **Solo check.** `advise_solo(noise, own_normal, context)` serves the check that needs no partner
 (`cv-probe solo` and the app's "Check my microphone"). It measures a quiet step and a normal talking
@@ -537,7 +602,7 @@ milliseconds, so the figure is an upper estimate.
 Line 1, header:
 
 ```json
-{"kind":"cvtrace","v":1,"frame_ms":10,"started_utc":"2026-12-10T18:30:00Z","app_version":"0.1.0","mic":"Microphone (fifine Microphone)","partner":"5cefea7440d1f2b0","params":{"...":"EngineParams"},"profile_derived":{"...":"or null"}}
+{"kind":"cvtrace","v":1,"frame_ms":10,"started_utc":"2026-12-10T18:30:00Z","app_version":"0.1.0","mic":"Microphone (fifine Microphone)","partner":"5cefea7440d1f2b0","params":{"...":"EngineParams"},"profile_me":{"...":"or null"}}
 ```
 
 Every further line is one frame, as an array:
@@ -547,8 +612,26 @@ Every further line is one frame, as an array:
 ```
 
 `arrival_offset_us` is relative to the start of this frame. `e_cdb` and `gate` are what the engine
-decided live; a replay recomputes them. Markers such as `{"mark":"a_normal_begin"}` may appear
-between frames.
+decided live; a replay recomputes them.
+
+`params` is the `EngineParams` in effect when the trace started. `profile_me` is the `me` half of
+the profile in effect then (section 3.8), or null. `cv-core`'s reader and writer treat both as
+opaque JSON values; code that needs them parses them.
+
+Marker lines may appear between frames. The controller's trace task writes them:
+
+| Line | When |
+|---|---|
+| `{"mark":"cal_begin","role":"host"}` or `"guest"` | A calibration starts |
+| `{"mark":"step_begin","step":"a_normal","i_talk":true}` | Recording of a step starts (after the countdown) |
+| `{"mark":"step_end","step":"a_normal","ok":true}` | Recording of a step ends |
+| `{"mark":"cal_end","ok":true}` | The calibration ends |
+| `{"mark":"profile","me":{...}}` | A new profile was stored; `me` is its `me` half |
+| `{"mark":"params","params":{...}}` | The engine received new parameters |
+
+A replay uses the latest `profile` marker before a frame, or `profile_me` from the header, to
+build the parameters for a preset. A step with `i_talk` false, other than `silence`, is a step
+where only the partner talked.
 
 `cv_core::trace::replay(trace, params) -> ReplayResult` feeds the recorded own levels and partner
 reports through the envelope and gate logic and returns the same counters as the engine. This is
@@ -563,7 +646,7 @@ how gate constants are tuned on real data without any audio.
 | High-pass | Section 2.1 gains | ±0.1 dB |
 | RNNoise wrapper | Any signal | Output delayed 480 samples; zeros in give zeros out |
 | Report encoding | kind 1, flags 0x02, seq 1234, t_ms 567890, det -2650, raw -2410, prev_max -2300, vad 200 | `0102d204000052aa0800a6f596f604f7c800` |
-| Envelope | Reports at -30 every 10 ms for 1 s, then none | -30 for 150 ms after the last, then falling 0.6 dB per frame |
+| Envelope | Reports at -30 every 10 ms for 1 s, the last arriving at `t0`, then none; `value` called every 10 ms | -30.0 up to `t0` + 140 ms, -30.6 at `t0` + 150 ms, then 0.6 dB lower each frame. `link_ok` true at `t0` + 100 ms, false at `t0` + 110 ms |
 | Envelope | One report lost, its level was -20, others -40, next report has `prev_max` -20 | E reaches -20 when the next report arrives |
 | Gate, static | `t_static` -40, `hold_ms` 200. L = -30 on frames 1 to 5, then -60 | Open on frames 1 to 25 (5 frames of speech, then 20 frames of hold). Closed from frame 26 |
 | Gate, partner | `t_noise` -70, `c_hi` -20, E = -20 (so P = -40, `t_open` -36, `t_keep` -38), L = -38 on every frame | Never opens |

@@ -81,7 +81,7 @@ for that:
 | Bleed | The partner's voice arriving at your microphone through the air. |
 | Own level | The level of your own voice at your own microphone. |
 | Coupling | Bleed level at the listener's microphone minus the talker's level at the talker's own microphone, in dB. Always negative in a workable setup. |
-| Separation | Own level minus bleed level at the same microphone, in dB. Bigger is better. |
+| Separation | Own level minus bleed level at the same microphone, in dB. Bigger is better. Two versions are used: typical (your normal voice against your partner's normal voice) and worst case (your quieter words against your partner's loudest moments). |
 | Detector level | The level used for all decisions: 10 ms RMS of the microphone signal after the high-pass filter and RNNoise. |
 | Raw level | 10 ms RMS after the high-pass filter only. Used for gain advice and for advice about Discord's own settings. |
 | Level report | The 18-byte message one PC sends the other every 10 ms. |

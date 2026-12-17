@@ -109,7 +109,7 @@ For each mic the app then knows three numbers: your voice level, the bleed level
 | 6 to 15 dB | Tight | Threshold, plus position and gain changes, plus the partner-aware gate |
 | Under 6 dB | A gate cannot separate you | Move or change the mic, or use push-to-talk |
 
-These bands are my starting guesses and need tuning against real recordings. Update: a simulation run for the detailed plan moved them to 18, 8 and -3 dB and changed how separation is measured. See [`docs/plan/appendix-b-simulation.md`](docs/plan/appendix-b-simulation.md).
+These bands are my starting guesses and need tuning against real recordings. Update: a simulation run for the detailed plan replaced them. The verdict now uses two numbers: a plain threshold is enough when your quieter words stay 10 dB above your partner's loudest moments, and otherwise the smart gate is rated by how far your normal voice is above your partner's normal voice (12 dB or more is clean, 2 to 12 dB works with some cut-outs when you both talk). See [`docs/plan/appendix-b-simulation.md`](docs/plan/appendix-b-simulation.md).
 
 What the app would suggest, depending on what it measured:
 
@@ -253,7 +253,7 @@ Not checked: issue trackers and current star counts, since the GitHub API was no
 | **3. Mic chain** | Virtual mic through VB-CABLE, gain, noise suppression, partner-aware gate, settings filled in from calibration | Medium | Sonar's mic section is switched off and shouting no longer leaks |
 | **4. Optional** | Cancellation, own signed driver, installer polish | Large, open-ended | Decided after phase 3 |
 
-Phase 0 decides a lot. If your separation is already very large, phase 1 may be the whole fix and phase 3 becomes a nice-to-have. The later simulation suggests that a plain threshold still lets short loud moments through even at 18 dB, so the detailed plan reorders the work: the measuring tool first, then the mic chain without a window to prove it in a real call, then the full app.
+Phase 0 decides a lot. If your separation is already large, phase 1 may be the whole fix and phase 3 becomes a nice-to-have: in the later simulation a plain threshold let nothing through once the worst-case separation reached about 10 dB. Below that it leaks on loud moments, and the smart gate is needed. The detailed plan therefore measures first, then proves the mic chain in a real call without a window, then builds the full app.
 
 Phase 0 in practice: the routine is silence, you talk, she talks, both talk. She runs it twice, once per mic, so we get numbers for all three mics. The script analyses the recordings on your own PCs and prints the levels, so no voice recordings leave the house or land in the repo. You paste the numbers back and we tune the plan to them.
 

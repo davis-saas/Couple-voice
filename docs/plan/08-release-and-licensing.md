@@ -6,8 +6,9 @@ MIT. `LICENSE` in the repository root, copyright "Couple Voice contributors".
 
 ## 2. Dependency licences
 
-Allowed: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0, CC0-1.0,
-OpenSSL. `cargo deny check licenses` enforces this in `check.sh` and CI.
+Allowed: MIT, Apache-2.0, BSD-1-Clause, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0,
+MPL-2.0, CC0-1.0, OpenSSL. `cargo deny check licenses` enforces this in `check.sh` and CI.
+BSD-1-Clause is there for `assert_no_alloc`, which is used in tests only and is not shipped.
 
 Not allowed: GPL, LGPL, AGPL, any "non-commercial" or "research only" licence, and anything with
 no licence.

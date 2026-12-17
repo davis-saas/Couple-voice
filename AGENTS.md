@@ -83,7 +83,8 @@ Interface tasks: tests passing is not enough. Open the screenshots and look at t
 
 - Every line under the task's **Done when** is true.
 - `./scripts/check.sh` exits 0.
-- The CI run for your last commit is green on both jobs.
+- The CI run for your last commit is green on both jobs (from task M0-T4 on; before it there is
+  no CI).
 - `docs/plan/STATUS.md` is updated: task status, the "Now" block, one line in the log.
 - Specifications and `09-decisions.md` are updated if anything changed.
 - Commits are pushed.
@@ -95,7 +96,9 @@ Interface tasks: tests passing is not enough. Open the screenshots and look at t
 - Small commits are fine. Do not mix two tasks in one commit.
 - Follow your session's branch rules. Do not open a pull request unless the user asks.
 - Never commit: files from the data folder, WAV files with real voices, anything under
-  `app/node_modules`, `app/dist`, `target`.
+  `app/node_modules`, `app/dist`, `target`. The one exception: the text reports and `.cvtrace`
+  files the user sends back from a hardware check go into `docs/validation/` and
+  `testdata/traces/`. They hold numbers and device names, no audio.
 
 ## At the end of every session
 

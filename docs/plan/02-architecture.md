@@ -47,9 +47,9 @@ Couple-voice/
 | `cv-core` | Levels, filters, statistics, noise suppression wrapper, calibration analysis, advice rules, gate, partner envelope, drift buffer, engine, level report and control message types, profile and trace formats, the clock trait | `nnnoiseless`, `rtrb`, `serde`, `serde_json`, `thiserror` | All |
 | `cv-sim` | Signal generator, room model, two-PC world, network model, clock model, scenario runner, metrics | `cv-core` | All |
 | `cv-net` | Identity, mDNS discovery, QUIC transport, pairing, trust store, peer manager | `cv-core`, `quinn`, `rustls`, `rcgen`, `mdns-sd`, `tokio`, `sha2`, `rand`, `bytes`, `rtrb`, `serde`, `serde_json`, `thiserror`, `tracing` | All |
-| `cv-audio` | `AudioBackend` trait; `CpalBackend` (Windows); `FileBackend` and `SimBackend` (all); frame assembly, downmix, resampling; Windows input volume | `cv-core`, `rtrb`, `rubato`, `hound`; on Windows also `cpal`, `windows`, `windows-core` | All (Windows backend only on Windows) |
+| `cv-audio` | `AudioBackend` trait; `CpalBackend` (Windows); `FileBackend` and `SimBackend` (all); frame assembly, downmix, resampling; Windows input volume | `cv-core`, `rtrb`, `rubato`, `hound`, `thiserror`; on Windows also `cpal`, `windows`, `windows-core` | All (Windows backend only on Windows) |
 | `cv-app` | Controller, app state, calibration orchestration, profiles, config, diagnostics, engine runner | `cv-core`, `cv-net`, `cv-audio`, `rtrb`, `tokio`, `serde`, `serde_json`, `thiserror`, `tracing`, `tracing-subscriber`, `directories`, `ts-rs` | All |
-| `cv-probe` | Command-line front end to the same code. A library (`src/lib.rs`, all commands) plus a thin binary (`src/main.rs`), so tests can run two copies in one process | `cv-core`, `cv-net`, `cv-audio`, `cv-app`, `tokio`, `clap`, `anyhow` | All |
+| `cv-probe` | Command-line front end to the same code. A library (`src/lib.rs`, all commands) plus a thin binary (`src/main.rs`), so tests can run two copies in one process | `cv-core`, `cv-net`, `cv-audio`, `cv-app`, `tokio`, `clap`, `anyhow`, `hound`, `serde_json` | All |
 | `cv-rig` | Test rig, `publish = false`: one simulated sound card, one modelled room, two controllers, virtual users. Holds the two-PC tests of `cv-app` | `cv-app`, `cv-audio`, `cv-net`, `cv-sim`, `tokio`, `tempfile` | All |
 | `couple-voice` (`app/src-tauri`) | Window, tray, commands and events to the interface | `cv-app`, `tauri` and plugins | Windows (CI). Not in the default workspace members |
 
@@ -104,7 +104,7 @@ probes of appendix A. Use these or newer patch releases. A new dependency needs 
 | `tauri-plugin-opener` | 2.7 | |
 | `tauri-plugin-dialog` | 2.9 | |
 | `proptest` | 1.12 | Dev |
-| `assert_no_alloc` | 1.1 | Dev. Proves the real-time path does not allocate |
+| `assert_no_alloc` | 1.1 | Dev. Proves the real-time path does not allocate. Its licence is BSD-1-Clause, which the allow-list therefore includes |
 | `tempfile` | 3.27 | Dev. Data folders for tests |
 | `criterion` | 0.8 | Dev, optional |
 
@@ -223,6 +223,11 @@ Real-time rules for threads 1 and 2:
 - Allowed: reading the monotonic clock, `Thread::unpark`, atomics, `rtrb` push and pop.
 - All buffers are allocated before the stream starts.
 - A test wraps the per-frame path in `assert_no_alloc` (see `07-testing-and-validation.md`).
+- One exception is known and accepted. The first frame that `nnnoiseless` processes on a new
+  thread allocates once: its FFT plan and work buffers live in thread-local storage (`easyfft`),
+  so they cannot be prepared from another thread. This happens in the first callback of a stream,
+  before any audio that matters. Tests process one warm-up frame before the `assert_no_alloc`
+  block.
 
 Queues between threads (all `rtrb`, sizes are capacities):
 
@@ -233,6 +238,11 @@ Queues between threads (all `rtrb`, sizes are capacities):
 | Own reports | Capture → sender | `LevelReport` | 64 | Drop newest, count |
 | Telemetry | Capture → controller | `Telemetry` (Copy) | 256 | Drop newest |
 | Output | Capture → render | `OutFrame { samples: [f32; 480], silent: bool }` | 8 | Drop newest, count as overrun |
+| Trace | Capture → trace task | `TraceItem` (Copy): the frame's levels, envelope and gate state, and up to 8 reports drained in this frame with their arrival offsets | 512 | Drop newest, count |
+| Latency | Capture sinks → controller | `LatencyItem` (Copy): which stream, and the ten 1 ms levels of one frame | 512 | Drop newest |
+
+The trace and latency queues are filled only while an atomic flag says a trace or a latency test
+is running. The capture sink never formats text and never touches a file.
 
 ## 8. Interface contracts
 
@@ -335,6 +345,7 @@ Test backends, on all platforms:
 pub enum Pace { RealTime, Fast }      // Fast: as quickly as the processor allows
 
 /// WAV files as capture devices; render output is written to WAV files.
+/// Volume: range -34.5 to 0 dB, level -6 dB, steps of 0.5 dB, kept in memory; it does not change the samples.
 pub struct FileBackend { /* ... */ }
 impl FileBackend {
     pub fn new(inputs: Vec<(String, PathBuf)>, render_dir: PathBuf, clock: Arc<ManualClock>, pace: Pace) -> Arc<FileBackend>;
@@ -351,7 +362,7 @@ impl SimBackend {
     pub fn restore_device(&self, id: &str);
     // added in M7-T1:
     pub fn rendered(&self, output_id: &str) -> Vec<f32>;        // what the device has played, last 60 s
-    pub fn set_render_ppm(&self, output_id: &str, ppm: f64);    // render clock offset against capture
+    pub fn set_render_ppm(&self, output_id: &str, ppm: f64);    // above 0: the device consumes faster than capture produces; below 0: slower
     pub fn route(&self, from_output: &str, to: RouteTo, delay_ms: u32, gain_db: f32);
 }
 pub enum RouteTo { Input(String), Loopback(String) }   // a capture device, or what loopback hears on an output
@@ -414,19 +425,29 @@ impl Link {
     pub async fn recv_control(&self) -> Result<ControlMsg, NetError>;
     pub fn send_report(&self, report: &LevelReport) -> Result<(), NetError>;   // never blocks
     pub async fn recv_report(&self) -> Result<LevelReport, NetError>;
-    pub fn stats(&self) -> LinkStats;                     // RTT, lost datagrams
+    pub fn stats(&self) -> LinkStats;                     // rtt, reports_sent, reports_received, reports_dropped_local
     pub async fn closed(&self) -> CloseReason;
     pub fn close(&self, reason: &str);
 }
 
-pub struct PairingSession { /* ... */ }
-impl PairingSession {
+/// What pairing needs from a link. `Link` implements it; tests use an in-memory pair of channels,
+/// so the pairing logic and its 120 s time-out run on paused tokio time without a socket.
+pub trait ControlChannel: Send + Sync {
+    fn role(&self) -> Role;
+    fn local_fingerprint(&self) -> [u8; 32];
+    fn peer_fingerprint(&self) -> [u8; 32];
+    fn send_control(&self, msg: &ControlMsg) -> impl Future<Output = Result<(), NetError>> + Send;
+    fn recv_control(&self) -> impl Future<Output = Result<ControlMsg, NetError>> + Send;
+}
+
+pub struct PairingSession<'a, C: ControlChannel> { /* ... */ }
+impl<'a, C: ControlChannel> PairingSession<'a, C> {
     pub fn code(&self) -> &str;                               // six digits
     /// Sends this side's answer and waits for the other's. `Ok(true)` when both accepted.
     pub async fn confirm(self, accept: bool) -> Result<bool, NetError>;
 }
-pub async fn pair_initiator(link: &Link) -> Result<PairingSession, NetError>;
-pub async fn pair_responder(link: &Link) -> Result<PairingSession, NetError>;
+pub async fn pair_initiator<C: ControlChannel>(link: &C) -> Result<PairingSession<'_, C>, NetError>;
+pub async fn pair_responder<C: ControlChannel>(link: &C) -> Result<PairingSession<'_, C>, NetError>;
 
 /// One task that owns the node, the trust store, discovery and at most one link.
 pub struct PeerConfig {
@@ -442,6 +463,7 @@ pub enum PeerEvent {
     PairingCode { peer_name: String, code: String }, PairingProgress { i_accepted: bool, they_accepted: bool },
     Connected { partner: HelloInfo }, Control(ControlMsg),
     Disconnected { reason: CloseReason, will_retry: bool },
+    Trusted(Vec<TrustedPeer>),     // at start and after every change: instance_id, name, last_seen_utc
 }
 pub struct PeerManager;
 impl PeerManager {
@@ -497,8 +519,8 @@ Data folder: `%APPDATA%\CoupleVoice\` (from `directories::ProjectDirs::from("", 
 |---|---|
 | `identity.json` | Certificate and private key (DER, as hexadecimal text). Created on first run. Never leaves the PC |
 | `config.json` | Display name, chosen devices, mode, gate preset and overrides, window options. `schema: 1` |
-| `peers.json` | Trusted partners: instance ID, name, fingerprint, last address |
-| `profiles/<my-mic>__<peer>__<peer-mic>.json` | One calibration result. Names are 8-character hashes |
+| `peers.json` | Trusted partners: instance ID, name, fingerprint, last address, `last_seen_utc` |
+| `profiles/<my-mic>__<peer>__<peer-mic>.json` | One calibration result. `<my-mic>` and `<peer-mic>` are the 8-character `id_hash` of the two microphones' device IDs; `<peer>` is the partner's 16-character `instance_id` |
 | `traces/<date>-<time>.cvtrace` | Level traces the user recorded |
 | `logs/cv.log` | Rotating log, 5 files of 1 MB |
 
@@ -513,6 +535,13 @@ rename.
   `AUDIO_DEVICE_GONE`. Codes are listed in `05-app-and-ui-spec.md`.
 - Logging uses `tracing`. Default level `info`. Nothing is logged from threads 1 and 2. Counters
   from those threads reach the log through telemetry, once per second at most.
+- `cv_app::logging::init(data_dir)` sets it up once per process, for the app and for `cv-probe`:
+  a subscriber whose writer appends to `logs/cv.log`, moves it to `cv.1.log` (and so on up to
+  `cv.4.log`) when it passes 1 MB, and keeps the last 200 lines in memory for the diagnostics
+  export. The writer is a few dozen lines of our own; no rotation crate is added.
+- Dates and times that the tools write (file names, reports, `created_utc`) are UTC, formatted by
+  `cv_core::util::utc_iso` and `utc_compact` from seconds since 1970. Where a person reads one,
+  it is followed by "UTC". No date crate is added.
 - Logs never contain audio samples, and never contain the private key.
 
 ## 11. Continuous integration

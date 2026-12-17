@@ -9,7 +9,7 @@ Status values: `todo`, `in progress`, `done`, `built, not validated (H…)`, `wa
 
 - **Next task**: M0-T1.
 - **Waiting for the user**: approval to start building. Nothing has been built yet.
-- **Last updated**: 2026-12-10, plan written.
+- **Last updated**: 2026-12-17, plan corrected after an independent review.
 
 ## Hardware checks and gates
 
@@ -35,8 +35,8 @@ Status values: `todo`, `in progress`, `done`, `built, not validated (H…)`, `wa
 | M1-T1 | Constants, levels, statistics | todo |  |
 | M1-T2 | High-pass filter | todo |  |
 | M1-T3 | Noise suppression wrapper | todo |  |
-| M1-T4 | Front end of the engine | todo |  |
-| M1-T5 | Level report encoding | todo |  |
+| M1-T4 | Level report encoding | todo |  |
+| M1-T5 | Front end of the engine | todo |  |
 | M1-T6 | Trace files | todo |  |
 | M1-T7 | Basic signal generators | todo |  |
 | M1-T8 | Solo statistics and gain advice | todo |  |
@@ -47,8 +47,8 @@ Status values: `todo`, `in progress`, `done`, `built, not validated (H…)`, `wa
 | M2-T5 | `cv-probe devices`, `solo`, `record` | todo |  |
 | M2-T6 | Hand over H0a | todo | STOP |
 | M3-T1 | Partner envelope | todo |  |
-| M3-T2 | Listener statistics | todo |  |
-| M3-T3 | Lag, derived values, verdict, profile | todo |  |
+| M3-T2 | Listener statistics and lag | todo |  |
+| M3-T3 | Derived values, verdict, profile | todo |  |
 | M3-T4 | Remaining advice rules and text | todo |  |
 | M3-T5 | Simulation model | todo |  |
 | M3-T6 | Two-PC world and simulated calibration | todo |  |
@@ -115,4 +115,5 @@ One line per finished task or event, newest first.
 
 | Date | Task | What happened |
 |---|---|---|
+| 2026-12-17 | Plan | Two independent cold reads of the plan gave 48 findings; all worked in. The design model had a mistake (loud step not louder); corrected, re-run, verdict limits derived again (D30) |
 | 2026-12-10 | Plan | Detailed plan written. Library APIs verified by three probes; gate design checked in simulation |

@@ -35,13 +35,16 @@
     values, wait with a time-out for a condition instead of sleeping for a fixed time, and state
     their bound in the task. Calibration in these tests uses the short `CalTiming` of the task.
 - **Budgets.** Unit tests of a crate finish in 60 seconds. A real-time test file states its
-  budget in its task (the longest is 90 seconds). The aim for all of `check.sh` on CI is under
-  15 minutes; this was not measured during planning. If it grows past that, add a line under
-  Follow-ups in `STATUS.md` rather than removing tests.
+  budget in its task (the longest is 150 seconds). The budgets of all real-time files add up to
+  about 18 minutes; they are upper limits, and the expected time is about half. To stay there, a
+  rig test file sets up and calibrates one rig and checks several things on it, instead of
+  calibrating once per test. The aim for all of `check.sh` on CI is under 25 minutes; this was
+  not measured during planning. If it grows past that, add a line under Follow-ups in
+  `STATUS.md` rather than removing tests.
 - **Thresholds are findings.** A failing acceptance threshold is not an obstacle to remove. See
-  `AGENTS.md`, rule 2. For real-time tests the bounds were chosen far from both the expected value
-  and the value a broken build gives (each task says so); if one fails on a loaded machine, report
-  the measured numbers instead of widening it.
+  `AGENTS.md`, rule 2. For real-time tests the bounds were chosen away from both the expected value
+  and the value a broken build gives; where the reference model gave numbers, the task quotes
+  them. If a bound fails on a loaded machine, report the measured numbers instead of widening it.
 - **Skips are visible.** A test that needs something the environment may lack (multicast) skips
   with a printed reason, and fails only when an environment variable asks for strictness.
 - **No samples in output.** Tests print levels and counters, never audio.
@@ -63,8 +66,10 @@ fn engine_process_does_not_allocate() {
     let mut engine = make_engine();
     let input = [0.01f32; 480];
     let mut output = [0.0f32; 480];
+    // one warm-up frame: nnnoiseless allocates its FFT plan on the first frame of a thread
+    engine.process(0, &input, &mut output);
     assert_no_alloc(|| {
-        for i in 0..1000u64 {
+        for i in 1..1000u64 {
             engine.process(i * 10_000, &input, &mut output);
         }
     });
@@ -89,7 +94,9 @@ Metric definitions:
 `Telemetry.frame` is the index of the frame the decision applies to, so metrics line up with the
 input signals without knowing the engine's delay.
 
-Each row runs seeds 0, 1 and 2, 180 simulated seconds each, and must hold on the mean.
+Each row runs seeds 0, 1 and 2, 180 simulated seconds each, and must hold on the mean. `w_ms` is
+set by the scenario: the calibration pairs frames with it and the engines run with it. Only S11
+lets the calibration find the wait time itself.
 
 | ID | Coupling | Link (delay ± jitter, loss) | `w_ms` | Preset | Leak at most | Own energy, all, at least | Own energy, overlap, at least |
 |---|---|---|---|---|---|---|---|
@@ -106,10 +113,31 @@ Further scenarios with their own assertions:
 | ID | Setup | Must hold |
 |---|---|---|
 | S8 | S2, but the engine uses the static threshold only | Leak is at least 5%, and at least 10 times the S2 leak. This guards the reason the project exists |
-| S9 | S2 with the link cut from second 60 to second 90 | During the cut the engine reports `partner_mode = false` within 100 ms and behaves as S8; after the cut `partner_mode` returns with the first report; thresholds of S2 hold outside the cut |
+| S9 | S2 with the link cut from second 60 to second 90 | During the cut the engine reports `partner_mode = false` within 120 ms of the last report and behaves as S8; after the cut `partner_mode` returns with the first report; thresholds of S2 hold outside the cut |
 | S10 | S2; at second 60 the partner's input volume drops 10 dB and its `norm_offset_db` is set to -10 | Thresholds of S2 hold over the whole run |
-| S11 | -12 dB, link 60 ± 20 ms | Calibration estimates a lag of at least 5 frames, sets `w_ms` to 60 and produces `A-LINK-SLOW`; with that `w_ms` the thresholds of S7 hold |
-| S12 | S2 with capture and render clocks 150 ppm apart, through the output queue, 10 simulated minutes | No underruns, no overruns, at most 1 splice |
+| S11 | -12 dB, link 60 ± 20 ms | Calibration estimates a lag of at least 5 frames, sets `w_ms` to 60 and produces `A-LINK-SLOW`; with that `w_ms`: leak at most 6%, own energy at least 92% overall and 82% in overlap. A link this slow is outside what the gate handles cleanly; the test guards that the long wait time keeps it usable |
+| S12 | S2 through the output queue for 10 simulated minutes, once with the render clock 150 ppm slow and once 150 ppm fast | No underruns, no overruns, at most 1 splice, in both directions |
+
+Reference values. The design model (`python3 docs/plan/reference/gate_sim.py scen`) gave these on
+2026-12-17, as the mean of seeds 0 to 2 with the worst seed in brackets. The Rust port uses
+another random generator and a 48 kHz signal, so its numbers will differ a little; the limits
+above leave room for that. A result far from these values means a porting error, even when it is
+inside a limit.
+
+| Scenario | Leak | Own energy, all | Own energy, overlap |
+|---|---|---|---|
+| S1 | 0.00% [0.00] | 99.9% [99.9] | 99.8% [99.8] |
+| S2 | 0.00% [0.00] | 99.4% [99.3] | 98.5% [98.3] |
+| S3 | 0.00% [0.00] | 96.7% [95.1] | 91.9% [89.0] |
+| S4 | 0.00% [0.00] | 92.6% [91.7] | 82.2% [81.5] |
+| S5 | 0.94% [1.19] | 99.1% [98.9] | 97.7% [97.5] |
+| S6 | 0.04% [0.13] | 96.8% [95.2] | 91.9% [89.0] |
+| S7 | 0.34% [0.38] | 96.7% [95.1] | 91.8% [89.0] |
+| S8 | 15.45% [worst seed, the highest: 23.69] | 99.9% | 99.9% |
+| S11 | 3.27% [3.85] | 95.9% [94.1] | 89.8% [86.8] |
+
+The model has no noise suppressor delay, so its calibration lag is one frame where the Rust code
+measures 0 or 1. S9, S10 and S12 have no model values.
 
 ## 4. What every interface task must do
 
@@ -122,11 +150,13 @@ An interface task is not done on green tests alone.
 
 ## 5. Output formats
 
+File names use `cv_core::util::utc_compact`, for example `cv-solo-20261214-190200.txt`.
+
 ### 5.1 Solo report (`cv-solo-<date>-<time>.txt`)
 
 ```
 Couple Voice solo check                      cv-probe 0.1.0
-Date           2026-12-14 19:02
+Date           2026-12-14 19:02 UTC
 Microphone     Microphone (fifine Microphone)
 Format         1 channel, 48000 Hz, f32
 Windows volume 80 %  (-3.5 dB, range -34.5 to 0.0 dB)
@@ -150,14 +180,17 @@ The header as above for this PC, then partner name and microphone, link round-tr
 then for this PC's microphone: noise, own (normal and loud), bleed (normal and loud), coupling
 percentiles and valid frames, separation (worst and typical, det and raw), verdict, thresholds
 (`t_noise`, `t_static`, `t_block`, `w_ms`), warnings, and the numbered advice with full text.
-A last block repeats the partner's verdict and separation as received.
+A last block repeats the partner's half as received: verdict, separation (worst and typical),
+coupling percentiles and lag. Everything in the report comes from `AppState.profile`.
 
 ### 5.3 Run report (`cv-run-<date>-<time>.txt`)
 
 Devices, preset and parameters in effect, duration, "Bypass used: yes" or "no", share of time the
 gate was open, closed for noise, closed for partner, closed on threshold; number of openings;
 time the partner was blocked; link: round-trip time, reports lost, stale events, `late_raises`;
-output queue: silent drops and inserts, splices, underruns, overruns; stream restarts.
+output queue: silent drops and inserts, splices, underruns, overruns; stream restarts; the delay
+the mic chain adds, if it was measured. Everything comes from `AppState.session` and
+`AppState.chain`.
 
 ### 5.4 Diagnostics export (`cv-diagnostics-<date>-<time>.json`)
 
@@ -223,7 +256,7 @@ The agent reports, per microphone combination, the separation and verdict, and r
 | Finding | Recommendation |
 |---|---|
 | Any combination is `poor` | Change the microphone position as advised and repeat H0b before going on |
-| All are `excellent` | A plain threshold may be enough. The simulation says the smart gate still lets through far less. Recommended: continue to H1 |
+| All are `excellent` | In the model a plain threshold is enough at this separation. Offer the user the choice: try Discord's own threshold at the advised value first (no virtual cable needed), or continue to H1. Recommended: try the plain threshold for an evening, and continue to H1 either way, because the mic chain also covers the day a microphone is moved |
 | Otherwise | Continue to H1 with the presets the traces support |
 
 The user decides.
@@ -236,17 +269,20 @@ minutes.
 
 1. If a microphone was moved or its volume changed since H0b, run `.\cv-probe.exe calibrate` on
    both PCs again first. It takes a minute.
-2. On both PCs run `.\cv-probe.exe run`. In Discord on both PCs, set what the tool prints under
-   "Discord settings". If a setting has a different name on your screen, write down the name you
-   see.
+2. On both PCs run `.\cv-probe.exe run --trace 25`. In Discord on both PCs, set what the tool
+   prints under "Discord settings". If a setting has a different name on your screen, write down
+   the name you see.
 3. Ask your friend to listen. Person A talks for 30 seconds, B stays quiet. Then B talks, A stays
    quiet. Then both talk at once for 15 seconds.
 4. Press `b` on both PCs (bypass) and repeat step 3. Press `b` again.
-5. Run `.\cv-probe.exe latency` on each PC and note the number.
+5. On each PC press `l`, say a few words when asked, and note the number it prints.
 6. Play for 15 minutes with the tool running. Then press `q`.
 
-Send back: the `cv-run-*.txt` files, the two latency numbers, the Discord setting names that
-differed, and your friend's answers:
+Close the Couple Voice window first if it is open: only one copy can run on a PC.
+
+Send back: the `cv-run-*.txt` and `*.cvtrace` files, the two latency numbers, the Discord setting
+names that differed, whether the game or its anti-cheat showed any warning, and your friend's
+answers:
 
 1. With the tool on, did you hear either person twice or with an echo? When?
 2. With bypass, did you hear it?
@@ -275,21 +311,27 @@ measuring and advice part is useful even if the mic chain needs more work.
 
 1. Install from the `installer` artifact on both PCs. Go through first-run setup.
 2. Pair if asked. Run the microphone test from the Calibrate tab.
-3. If advice has a button, press it, check the Windows input volume changed, press Undo.
+3. If an advice card offers to raise or lower the input volume: note the volume of your
+   microphone in Windows (Settings, System, Sound), press the button, check that the volume
+   changed, press Undo and check that it is back. Write down the three numbers. If no card
+   offers this, write "no volume advice".
 4. Turn on the mic chain. Check Discord still hears you.
 5. Close the window. Check the tray icon is there. Open Task Manager and look for
    "WebView2" processes under Couple Voice: there should be none while the window is closed.
    Open the window again from the tray.
 6. Unplug the microphone for five seconds and plug it back in. The app should say so and recover.
-7. Quit the app on one PC. The other should show "Reconnecting" and say the gate is on the plain
-   threshold. Start it again; it should reconnect by itself.
-8. Settings → Export diagnostics, on both PCs.
+7. Quit the app on one PC (tray icon, Quit). The other should say that your partner closed the
+   app and that the gate is on the plain threshold. Start it again; the two should connect by
+   themselves.
+8. On one PC turn Wi-Fi off, or pull the network cable, for ten seconds. Both should show
+   "Reconnecting…" and then connect again by themselves.
+9. Settings → Export diagnostics, on both PCs.
 
 Send back: both diagnostics files and a yes or no for each step, with a sentence on anything
 confusing in the interface.
 
-Passes when: every step is a yes, and the diagnostics files show the profile and a connected
-link.
+Passes when: every step is a yes (step 3 may be "no volume advice"), and the diagnostics files
+show the profile and a connected link.
 
 ### H3. Call check and a long session (45 minutes, after M9)
 
@@ -301,7 +343,8 @@ link.
    tray icon appears without a window and that the two PCs connect again by themselves.
 
 Send back: both diagnostics files, the processor and memory numbers, what the call check showed
-in each direction, what your friends said, and a yes or no for step 5.
+in each direction, what your friends said, whether the game or its anti-cheat showed any warning,
+and a yes or no for step 5.
 
 Passes when: the call check passes in both directions; underruns, overruns and splices total 2 or
 fewer; processor use is under 3% of one core; memory is under 80 MB; friends report no echo; step
@@ -322,3 +365,4 @@ The user chooses how to publish: unsigned with instructions, or signed. Options 
 | `run` says the cable is missing | VB-CABLE not installed or PC not restarted | Install, restart, run `devices` and look for "CABLE Input" |
 | Friends hear nothing | Discord input device is not "CABLE Output", or the gate threshold is too high | Press `b` for bypass: if they hear you now, report the run file |
 | Voice is choppy | Wi-Fi delay | Note it, send the run report; try a network cable |
+| "Couple Voice is already running on this PC" | The app, or another `cv-probe` window, is open | Close it (tray icon, Quit) and run the command again |

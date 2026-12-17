@@ -23,11 +23,18 @@ code `CABLE_MISSING` or `AUDIO_OPEN_FAILED` is sent.
 
 ### 1.2 Startup
 
-1. Create the data folder. Load `config.json`, `peers.json`; load or create `identity.json`.
-2. Bind the network node on the configured port. Start discovery.
+1. Create the data folder. Take the instance lock: open `instance.lock` in the data folder and
+   lock it with `std::fs::File::try_lock`. If another copy holds it (the app, or `cv-probe`),
+   stop with `ALREADY_RUNNING`. Start logging (architecture section 10). Load `config.json`,
+   `peers.json`; load or create `identity.json`.
+2. Bind the network node on the configured port. Start discovery. If a trusted partner is known,
+   dial it once at its last address (`04-network-protocol.md` section 4).
 3. List devices. If the stored input device exists, start the stream in the stored mode. On the
    very first run the mode is `off` until a microphone is chosen.
 4. Start timers: meters 30 Hz, volume poll 1 Hz, device poll every 2 s, ping every 2 s.
+
+Settings on the first run: `autostart` off, `close_to_tray` on, `port` 47800, preset Strict, noise
+suppression on, gate on, stale policy `keep_voice`, queue size 2.
 
 Time: the controller takes `now` from `AppDeps.clock` for everything it compares with audio
 (calibration steps, the solo check, the call check, the latency test). Ordinary housekeeping
@@ -49,6 +56,15 @@ timers (polls, retries, debounce) use tokio time.
 - With a profile: `t_noise`, `t_static` (or `t_block` by stale policy), `w_ms`, `out_gain_db` from
   `derived`; `c_hi_db`, `m_open_db`, `m_keep_db` from the preset; then any Advanced overrides the
   user set.
+- Output volume: `chain.out_gain_db` is null until the user moves the slider. Null means "use the
+  calibrated value" (`derived.out_gain_db`, or 0 without a profile). A number replaces it. The
+  slider shows the value in effect; "Reset to calibrated values" sets it back to null and clears
+  the overrides.
+- `chain.out_queue_frames` (2 to 6, default 2) is the output queue's `target`. It is not part of
+  `EngineParams`; changing it restarts the render side only.
+
+The parameters now in the engine are published as `chain.effective`, so that the interface, the
+tests and `cv-probe` can show them.
 
 The profile file is chosen by `(my mic id_hash, partner instance_id, partner mic id_hash)`.
 `id_hash` is the 32-bit FNV-1a hash of the device ID string as 8 hexadecimal characters.
@@ -64,10 +80,16 @@ of `03-dsp-spec.md` section 3. Rules:
 - Calibration needs: link trusted and connected, both modes `monitor` or `process`, both
   microphones chosen. Otherwise Start is disabled with the reason shown.
 - The guest sees a prompt "Anna wants to run the microphone test" with Accept and Not now.
-- During a step the controller collects telemetry into a preallocated buffer (at most 1100 frames).
+- During a step the controller collects telemetry into preallocated buffers (at most 1100 frames
+  per step). The series of both listener steps are kept until the coupling is computed.
+- When the guest has accepted, both sides set `norm_offset_db` to 0 and note the current input
+  volume (DSP spec 2.4). After an abort the old offset comes back.
 - While calibration runs, the gate is forced open in `process` mode so friends in a call are not
   cut off unexpectedly; the wizard's first page tells the user to mute in Discord.
+- After a failed step the host decides: retry, continue anyway (only for
+  `CAL_LISTENER_NOT_SILENT`) or cancel. The guest sees the reason and waits; it can cancel.
 - On success both sides save the profile and recompute advice.
+- While a trace is being recorded, the markers of DSP spec 9 are written to it.
 - Step lengths and the countdown come from `AppDeps.cal_timing` on the host and travel in
   `cal_start`.
 
@@ -93,7 +115,8 @@ working without a new calibration.
 `run_solo_check` needs a running capture stream and no partner. The controller shows a 3-second
 countdown, records 5 seconds of quiet, shows another countdown, records 10 seconds of talking, and
 runs `analyse_silence`, `analyse_talker` and `advise_solo` (DSP spec 3.2, 3.3 and 6). It fails with
-`CAL_NOT_SILENT` or `CAL_TOO_QUIET` exactly as a calibration step would.
+`CAL_NOT_SILENT` or `CAL_TOO_QUIET` exactly as a calibration step would. It analyses measured
+levels (telemetry level plus `norm_offset_db`) and does not change the offset.
 
 The result goes to `solo_check`. Its advice also goes into `advice`: for the four IDs that the solo
 check can produce, the newest measurement wins, whether it came from a calibration or a solo check.
@@ -114,10 +137,14 @@ Rules for the flow of `04-network-protocol.md` section 5.4 and the analysis of D
 
 - `run_latency_test` needs mode `process` and a capture device whose name contains "CABLE Output".
   The controller opens that device as a second capture stream, forces the gate open for 3 seconds
-  while the user talks, runs the analysis of DSP spec 8 and closes the stream. Codes:
+  while the user talks, runs the analysis of DSP spec 8 and closes the stream. Both capture sinks
+  send their 1 ms envelopes (10 values per frame) to the controller through the latency queue of
+  the architecture's queue table; the microphone's sink does so only while a test runs. Codes:
   `LATENCY_NO_CABLE`, `LATENCY_NO_SPEECH`.
 - `start_trace` writes a `.cvtrace` file into `traces/` in the data folder for the given number of
-  minutes, or until `stop_trace`. A task outside the audio thread does the writing.
+  minutes, or until `stop_trace`. While a trace runs, the capture sink copies each frame's levels
+  and the reports it drained into the trace queue; a task outside the audio thread writes the
+  lines and the markers.
 
 ## 2. Types shared with the interface
 
@@ -130,32 +157,37 @@ All derive `serde::Serialize`, `serde::Deserialize` and `ts_rs::TS`. Enums use
 | Field | Type | Notes |
 |---|---|---|
 | `app_version` | string | |
-| `me` | `{ instance_id, name }` | |
+| `me` | `{ instance_id, name, port, data_dir }` | `port` is the port really bound |
 | `devices` | `{ inputs[], outputs[], selected_input, selected_output, check_playback, cable_present, input_volume }` | `cable_present`: an output whose name contains "CABLE Input" exists. `check_playback`: the device the call check listens to, null for the Windows default |
 | `mode` | `off` \| `monitor` \| `process` | |
 | `stream` | `stopped` \| `starting` \| `running` \| `error { code, message }` | |
-| `link` | `idle` \| `connecting { target }` \| `pairing` \| `connected` \| `reconnecting { since_s }` | |
+| `link` | `idle` \| `connecting { target }` \| `pairing` \| `connected { reports_ok }` \| `reconnecting { since_s }` | `reports_ok` turns false when no level report arrived for 1 s |
 | `discovered` | `[{ instance_id, name, addr, trusted }]` | |
-| `peers` | `[{ instance_id, name, last_seen_utc }]` | Trusted partners |
+| `peers` | `[{ instance_id, name, last_seen_utc }]` | Trusted partners, from `PeerEvent::Trusted` |
 | `pairing` | null or `{ peer_name, code, i_accepted, they_accepted }` | |
 | `partner` | null or `{ instance_id, name, mic, mode, app_version }` | |
 | `calibration` | See 2.2 | |
-| `profile` | null or `{ created_utc, stale, me: SideView, partner: SideView }` | `SideView`: noise, own level, bleed, `sep_worst`, `sep_typ`, verdict, warnings |
-| `advice` | `[{ id, severity, title, body, action: null \| { label }, applied }]` | Text is produced in Rust so `cv-probe` prints the same words |
-| `chain` | `{ preset, ns_enabled, gate_enabled, bypass, out_gain_db, stale_policy, overrides, partner_mode_active, w_ms }` | |
-| `session` | `{ since_utc, opens, blocked_partner_s, underruns, overruns, splices, late_raises, rtt_ms, reports_lost_pct }` | |
+| `profile` | null or `{ created_utc, stale, me, partner }` | `me` and `partner` are the two halves of the stored profile, complete (DSP spec 3.8) |
+| `advice` | `[{ id, severity, title, body, action: null \| { kind, label }, applied }]` | `kind`: `change_volume`, `open_mic_chain` or `start_calibration`. Text is produced in Rust so `cv-probe` prints the same words |
+| `chain` | `{ preset, ns_enabled, gate_enabled, bypass, out_gain_db, stale_policy, out_queue_frames, overrides, partner_mode_active, effective }` | `out_gain_db`: null or a number (section 1.4). `overrides`: `{ t_noise_db, t_static_db, c_hi_db, m_open_db, m_keep_db, hyst_db, hold_ms, hold_partner_ms, w_ms, range_db }`, each null or a number. `effective`: the `EngineParams` now in the engine, including `norm_offset_db` |
+| `session` | `{ since_utc, opens, open_s, closed_noise_s, blocked_partner_s, closed_threshold_s, bypass_used, underruns, overruns, splices, silent_drops, silent_inserts, late_raises, stale_events, stream_restarts, rtt_ms, reports_lost_pct }` | Counted since the app started or the mode last left `off`. `rtt_ms` and `reports_lost_pct` are filled whenever a link is up |
 | `solo_check` | `idle` \| `countdown { phase, ms_left }` \| `recording { phase, ms_left }` \| `done { noise_n90_db, own_p50_db, max_peak_db, clipped, speech_s }` \| `failed { code }` | `phase` is `quiet` or `talk`. Levels are raw levels |
-| `call_check` | `idle` \| `asking_partner` \| `incoming { from }` \| `countdown { i_talk, ms_left }` \| `recording { i_talk, ms_left }` \| `done { mine, partners }` \| `failed { code }` | `mine` and `partners` are `{ outcome, echo_level_db, echo_delay_ms }` for the round where I talked and the round where my partner talked |
+| `call_check` | `idle` \| `asking_partner` \| `incoming { from }` \| `countdown { i_talk, ms_left }` \| `recording { i_talk, ms_left }` \| `done { mine, partners, i_am_host }` \| `failed { code }` | `mine` and `partners` are `{ outcome, echo_level_db, echo_delay_ms }` for the round where I talked and the round where my partner talked |
 | `latency_test` | `idle` \| `running` \| `done { ms }` \| `failed { code }` | |
 | `trace` | `idle` \| `recording { seconds_left, path }` | |
-| `settings` | `{ autostart, close_to_tray, port }` | |
+| `settings` | `{ autostart, close_to_tray, port }` | Defaults: off, on, 47800 |
 
 ### 2.2 `calibration`
 
 `idle` \| `asking_partner` \| `incoming { from }` \|
 `countdown { step, index, total, i_talk, ms_left }` \|
 `recording { step, index, total, i_talk, ms_left }` \| `analysing { step }` \|
-`step_failed { step, errors, can_continue }` \| `done` \| `aborted { reason }`.
+`step_failed { step, errors, can_continue, i_decide }` \| `done` \| `aborted { reason }`.
+
+`i_decide` is true on the host, whose user chooses what happens after a failed step. `reason` is
+one of `cancelled`, `timeout`, `mic_lost`, `link_lost`, `declined`, `busy`, `no_mic`; the last three
+mean the partner did not start the test, and come with the notice `CAL_DECLINED`,
+`CAL_PARTNER_BUSY` or `CAL_PARTNER_NO_MIC`.
 
 ### 2.3 `Command`
 
@@ -172,7 +204,7 @@ All derive `serde::Serialize`, `serde::Deserialize` and `ts_rs::TS`. Enums use
 | `start_calibration`, `cancel_calibration`, `cal_retry_step`, `cal_continue_anyway` | |
 | `cal_answer` | `accept` |
 | `apply_advice`, `undo_advice` | `id` |
-| `set_chain` | Any subset of the `chain` fields |
+| `set_chain` | Any subset of `preset`, `ns_enabled`, `gate_enabled`, `bypass`, `out_gain_db`, `stale_policy`, `out_queue_frames`, `overrides`. A given `overrides` object replaces the stored one |
 | `run_solo_check`, `cancel_solo_check`, `run_latency_test` | |
 | `run_call_check`, `cancel_call_check`, `call_check_retry_round` | |
 | `call_check_answer` | `accept` |
@@ -203,7 +235,12 @@ All derive `serde::Serialize`, `serde::Deserialize` and `ts_rs::TS`. Enums use
 | `NET_VERSION_MISMATCH` | "Your partner runs a different version of Couple Voice." |
 | `PAIR_FAILED` | "Pairing was cancelled or the codes did not match." |
 | `CAL_TIMEOUT`, `CAL_PARTNER_BUSY` | "Your partner's PC did not answer." / "Your partner's app is busy." |
-| `CAL_*` | As in the DSP spec |
+| `CAL_DECLINED`, `CAL_PARTNER_NO_MIC` | "Your partner chose not to run the test now." / "Your partner has not chosen a microphone yet." |
+| `CAL_NOT_SILENT`, `CAL_TOO_QUIET`, `CAL_NO_PARTNER_SIGNAL`, `CAL_LISTENER_NOT_SILENT` | Step errors, with the texts of DSP spec 3.2 to 3.4 |
+| `CAL_NOISY_ROOM`, `CAL_CLIPPED`, `CAL_LOUD_NOT_LOUDER` | Step warnings: "The room is noisy. The result still counts." / "Your microphone distorted on loud moments." / "The loud step was hardly louder than the normal one." |
+| `NET_PARTNER_LEFT` | "Your partner closed Couple Voice." |
+| `NOT_AVAILABLE` | "That is not possible right now." Sent when a command cannot be carried out in the current state |
+| `ALREADY_RUNNING` | "Couple Voice is already running on this PC." |
 | `CHECK_TIMEOUT`, `CHECK_DECLINED` | "Your partner's PC did not answer." / "Your partner chose not to run the call check now." |
 | `CHECK_LOOPBACK_FAILED` | "Could not listen to the playback device." |
 | `LATENCY_NO_CABLE`, `LATENCY_NO_SPEECH` | "The delay can only be measured through VB-CABLE." / "We did not hear you. Try again and keep talking." |
@@ -290,10 +327,10 @@ Fixtures to create (each is also a Playwright screenshot):
 
 | Area | Content |
 |---|---|
-| Top bar | "Couple Voice". Connection pill: "Connected to Anna-PC", "Not connected", "Reconnecting…" |
+| Top bar | "Couple Voice". Connection pill: "Connected to Anna-PC", "Connected, updates delayed" (when `reports_ok` is false), "Not connected", "Reconnecting…" |
 | Your microphone | Device name. Level meter with a marker at the current opening threshold. Gate lamp with a word: "Open", "Closed: quiet", "Closed: partner talking", "Bypassed". Button "Check my microphone" (works without a partner). While it runs: "Stay quiet." with a 5-second timer, then "Now talk in your normal gaming voice." with a 10-second timer. Afterwards one line, for example "Background noise -70 dB · Your voice -30 dB · No distortion", and any advice cards from the check |
 | Partner | Name, microphone name, their level meter. "Not connected" state with a Pair button |
-| Status | Verdict badge and one sentence, for example "Separation 12 dB. Clean with the smart gate." Button: Calibrate or Calibrate again. Banner when the profile is stale or missing |
+| Status | Verdict badge and one sentence, for example "Separation 15 dB. Clean with the smart gate." The number is `sep_typ`. Button: Calibrate or Calibrate again. Banner when the profile is stale or missing |
 | Mode | Three-way switch: Off, Monitor, Mic chain |
 | Footer | "Blocked partner for 2 min 14 s this session · 0 dropouts" |
 
@@ -330,17 +367,22 @@ the timer ends. One, two, three, four, five, six, seven, eight, nine, ten."
 
 Shout lines (loud): "Behind you! Go, go, go! Push now! Nice shot! Watch out! Let's go!"
 
-Failure page: the message for the code, and Retry, Cancel, and for `CAL_LISTENER_NOT_SILENT` also
-Continue anyway.
+Failure page: the message for each error code. On the host (`i_decide`): Retry, Cancel, and for
+`CAL_LISTENER_NOT_SILENT` also Continue anyway. On the guest: "Waiting for <host's name> to
+choose." and Cancel. Warnings of a passed step appear as one line under the instruction of the
+next step.
 
 ### Results
 
-Two columns, You and Partner. Per column: verdict badge, separation in dB, own level, bleed level,
-noise floor. Under it, the advice list for this PC's microphone. The partner's advice is shown on
-the partner's PC.
+Two columns, You and Partner. Per column: verdict badge; "Separation" (`sep_typ`, how far the
+normal voice is above the other person's normal voice at this microphone); "When your partner is
+loud" (`sep_worst`); own level; bleed level; noise floor. Under it, the advice list for this PC's
+microphone. The partner's advice is shown on the partner's PC.
 
 Advice card: severity mark, title, body, and when there is an action a button with the action
-label; after applying, "Done" and Undo.
+label. What the button does depends on the action kind: `change_volume` sends `apply_advice`, and
+afterwards the card shows "Done" and Undo; `open_mic_chain` opens the Mic chain screen;
+`start_calibration` sends `start_calibration`. Only `change_volume` has an Undo.
 
 ### Mic chain
 
@@ -350,11 +392,11 @@ label; after applying, "Done" and Undo.
 | Noise suppression | Switch |
 | Gate | Switch. Under it: "Smart gate active" or "Plain threshold: not calibrated / partner not connected" |
 | Preset | Strict, Balanced, Relaxed, each with one line of explanation |
-| Output volume | Slider, -12 to +18 dB |
+| Output volume | Slider, -12 to +18 dB. Shows the value in effect (`chain.effective.out_gain_db`) |
 | Bypass | Switch |
 | Measure delay | Button. Result: "The mic chain adds about 72 ms." |
 | Discord settings | Collapsible list from advice `A-DISCORD-CHAIN` |
-| Advanced | Thresholds, margins, hold times, wait time, stale policy, queue size. "Reset to calibrated values" |
+| Advanced | One field per entry of `chain.overrides`, showing the value in effect from `chain.effective` and marked when overridden; stale policy; queue size. "Reset to calibrated values" |
 
 ### Call check
 
@@ -363,17 +405,19 @@ A list "Where do you hear Discord?" with the playback devices, default "Windows 
 The partner's PC asks "Anna wants to run the call check." with Accept and Not now. Then for each
 person in turn: "Anna: talk for 8 seconds." Result per direction: "Pass: your voice did not come
 back through Ben's microphone." or "Fail: your voice came back at -31 dB, 180 ms late." or "We did
-not hear you. Try again and keep talking for 8 seconds." with a Try again button.
+not hear you. Try again and keep talking for 8 seconds." The Try again button is on the PC that
+started the check (`i_am_host`); the other PC shows "Waiting for <name>".
 
 ### Settings
 
 Name; start with Windows; keep running in the tray; network port; when the link drops (keep my
 voice, or block partner); trusted partners; record a trace (1, 3 or 5 minutes); export
-diagnostics; open data folder; version and licences.
+diagnostics; open data folder (the opener plugin with `me.data_dir`); version and licences.
 
 ## 6. Advice text
 
-Produced by `cv_core::advice::render`. Numbers are rounded to whole dB.
+Produced by `cv_core::advice::render`. Numbers are rounded to whole dB. A negative `need_db` cannot
+happen, because each rule only fires below its target.
 
 | ID | Title | Body |
 |---|---|---|
@@ -381,11 +425,11 @@ Produced by `cv_core::advice::render`. Numbers are rounded to whole dB.
 | `A-GAIN-LOW` | "Your microphone is set quite low" | "Your normal voice measures {p50} dB. Raising the Windows input volume by {raise_db} dB gives a healthier level. This does not change how much of your partner it picks up." Action: "Raise it for me" |
 | `A-GAIN-HIGH` | "Your microphone is set quite high" | "Your loud voice measures {p90} dB, close to the limit. Lower the Windows input volume by {reduce_db} dB." Action: "Lower it for me" |
 | `A-NOISE` | "The room is noisy" | "Background noise measures {n90} dB. Keep noise suppression on." |
-| `A-PLACE` | "Move the microphone closer to your mouth" | "Your voice is only {sep_worst} dB above your partner's at your microphone. Halving the distance to your mouth adds about 6 dB. To get a clean result you need about {need_db} dB more, so aim for roughly 1/{factor} of the current distance, then lower the input volume by the same amount. Turning the volume down alone does not help: it lowers both voices equally." |
+| `A-PLACE` | "Move the microphone closer to your mouth" | For `target = good`: "Your voice is only {sep_db} dB above your partner's at your microphone. Halving the distance to your mouth adds about 6 dB. For a clean result you need about {need_db} dB more, so aim for roughly 1/{factor} of the current distance, then lower the input volume by the same amount. Turning the volume down alone does not help: it lowers both voices equally." For `target = excellent`: "With the smart gate your result is already clean. To manage with a plain threshold instead, your voice needs about {need_db} dB more above your partner's loudest moments. Halving the distance to your mouth adds about 6 dB, so aim for roughly 1/{factor} of the current distance, then lower the input volume by the same amount." |
 | `A-AIM` | "Point the back of the microphone at your partner" | "Your microphone hears least from behind. Turn it so its back faces your partner and its front faces you." |
 | `A-HEADSET` | "Try the headset microphone" | "A microphone right at your mouth picks up far less of the room. If you have a headset microphone, calibrate with it and compare." |
-| `A-USE-CHAIN` | "Turn on the mic chain" | "A fixed threshold cannot fully separate you two at {sep_worst} dB. The smart gate can, because it knows when your partner is talking." Action: "Open Mic chain" |
-| `A-PLAIN-THRESHOLD` | "A simple threshold is enough" | "Your voice is {sep_worst} dB above your partner's. In Discord, turn off automatic input sensitivity and set it near {t_static_raw} dB. Raise it a little if your partner still gets through." |
+| `A-USE-CHAIN` | "Turn on the mic chain" | "At your microphone, your partner's loudest moments measure {bleed_loud} dB and your own quieter words {own_low} dB. One fixed threshold cannot tell those apart. The smart gate can, because it knows when your partner is talking." Action: "Open Mic chain" |
+| `A-PLAIN-THRESHOLD` | "A simple threshold is enough" | "Even at your partner's loudest, your voice stays {sep_worst} dB above theirs at your microphone. In Discord, turn off automatic input sensitivity and set it near {t_static_raw} dB. Raise it a little if your partner still gets through." |
 | `A-LINK-SLOW` | "The connection between your PCs is slow" | "Loudness updates arrive about {lag_ms} ms late. The app now waits {w_ms} ms to compensate. A network cable or 5 GHz Wi-Fi on both PCs would shorten this." |
 | `A-MUTE-EACH-OTHER` | "Mute each other in Discord" | "You hear each other in the room already. Right-click your partner in the voice channel and choose Mute, on both PCs. This removes the doubled voice in your own headphones." |
 | `A-DISCORD-CHAIN` | "Discord settings for the mic chain" | "1. Input device: CABLE Output (VB-Audio Virtual Cable). 2. Input sensitivity: turn off automatic and move the slider fully left. 3. Noise suppression: None. 4. Echo cancellation: off. 5. Automatic gain control: off." |
