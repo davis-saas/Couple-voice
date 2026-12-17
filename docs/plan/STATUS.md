@@ -7,9 +7,9 @@ Status values: `todo`, `in progress`, `done`, `built, not validated (H…)`, `wa
 
 ## Now
 
-- **Next task**: M0-T4.
+- **Next task**: M1-T1.
 - **Waiting for the user**: nothing.
-- **Last updated**: 2026-12-17, M0-T3 done.
+- **Last updated**: 2026-12-17, milestone M0 done.
 
 ## Hardware checks and gates
 
@@ -31,7 +31,7 @@ Status values: `todo`, `in progress`, `done`, `built, not validated (H…)`, `wa
 | M0-T1 | Workspace, tooling, check script | done | cargo-deny 0.22.3 installed locally; `[graph] targets` form taken from its template |
 | M0-T2 | Front-end skeleton | done | Template ships oxlint, not ESLint or Prettier (D41) |
 | M0-T3 | Tauri shell skeleton | done | Type-checked and linted for Windows from Linux (D42); the real build comes with CI in M0-T4 |
-| M0-T4 | Continuous integration | todo |  |
+| M0-T4 | Continuous integration | done | Run 50025765597: both jobs green; artifacts cv-probe, installer, ui-screenshots |
 | M1-T1 | Constants, levels, statistics | todo |  |
 | M1-T2 | High-pass filter | todo |  |
 | M1-T3 | Noise suppression wrapper | todo |  |
@@ -115,6 +115,7 @@ One line per finished task or event, newest first.
 
 | Date | Task | What happened |
 |---|---|---|
+| 2026-12-17 | M0-T4 | CI with linux and windows jobs. First run failed on Linux (no `llvm-rc` on the path); fixed. Run 50025765597 green on both jobs with all three artifacts. The installer is built but not run |
 | 2026-12-17 | M0-T3 | Tauri crate `couple-voice` with `cv_get_state`, config per spec, icon set from a drawn 1024 px icon. `cargo clippy -p couple-voice --target x86_64-pc-windows-msvc` passes here; not built or run yet |
 | 2026-12-17 | M0-T2 | Vite react-ts app with Zustand, Tauri API, Vitest, Playwright; mock with fixture `first-run`. Lint, typecheck, unit, build and e2e pass; screenshot looked at |
 | 2026-12-17 | M0-T1 | Workspace with six crates, toolchain 1.97.0, check scripts, deny.toml. `check.sh` passes; `cv-probe --version` prints `cv-probe 0.1.0` |
