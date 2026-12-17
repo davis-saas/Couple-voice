@@ -12,5 +12,9 @@ if [ -f app/package.json ]; then
     export PW_CHROMIUM_PATH=/opt/pw-browsers/chromium
   fi
   (cd app && pnpm install --frozen-lockfile && pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm test:e2e)
+  # The Tauri shell embeds app/dist, so it is type-checked for Windows after the build (D42).
+  if [ -d app/src-tauri ]; then
+    cargo clippy -p couple-voice --target x86_64-pc-windows-msvc -- -D warnings
+  fi
 fi
 echo "ALL CHECKS PASSED"

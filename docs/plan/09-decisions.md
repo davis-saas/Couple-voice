@@ -276,6 +276,16 @@ Playwright runs against a browser given in `PW_CHROMIUM_PATH` when set (cloud se
 sets it when `/opt/pw-browsers/chromium` exists outside CI) and its own download in CI.
 Why: M0-T2 says to use the tooling the template sets up. On 2026-12-17 that is oxlint.
 
+### D42. The Tauri shell is type-checked for Windows on Linux too  (2026-12-17, M0-T3)
+Decision: `check.sh` runs `cargo clippy -p couple-voice --target x86_64-pc-windows-msvc` after
+the front-end build (the shell embeds `app/dist`).
+Why: architecture section 12 assumed this was impossible. It works: the container has `llvm-rc`,
+and with no `ring` in the shell's dependencies nothing needs the Microsoft tools. The resource
+step prints "GNU compiler is not supported for this target" and skips embedding the icon; that is
+expected here and only the CI build embeds it. It catches Tauri API mistakes minutes before CI.
+Revisit: when the shell depends on `cv-app` (M8-T3), `ring` joins the graph. If the check then
+cannot run here, say so in a new entry and limit the step; do not delete it silently.
+
 ## Open questions
 
 Each has a default so work is never blocked.

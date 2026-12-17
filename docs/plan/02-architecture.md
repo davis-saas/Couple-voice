@@ -573,6 +573,6 @@ cargo check -p cv-audio --target x86_64-pc-windows-msvc
 cargo clippy -p cv-audio --target x86_64-pc-windows-msvc -- -D warnings
 ```
 
-This catches type errors in the Windows backend in seconds. It cannot check `cv-net`, `cv-app`,
-`cv-probe` or the Tauri crate for Windows, because `ring` needs the Microsoft linker tools. Those
-are checked by the `windows` CI job.
+This catches type errors in the Windows backend in seconds. `check.sh` also lints the Tauri crate
+for Windows after the front-end build (D42); that works as long as `ring` is not in its graph.
+`cv-net`, `cv-app` and `cv-probe` are checked for Windows only by the `windows` CI job.
