@@ -285,7 +285,7 @@ Each has a default so work is never blocked.
 | Q8 | Does Wi-Fi between the two PCs keep lag at or under 20 ms? | Yes | H0b |
 | Q9 | Does TypeScript 7 work with the lint and test tools? | Use what the Vite template installs | M0-T2 |
 | Q10 | Do the WebView2 processes really exit when the window is destroyed? | Yes | H2 step 5 |
-| Q11 | The exact `targets` setting of cargo-deny 0.22, and the current major versions of the GitHub actions | Read their documentation on the day | M0-T1, M0-T4 |
+| Q11 | The exact `targets` setting of cargo-deny 0.22, and the current major versions of the GitHub actions | Read their documentation on the day. cargo-deny part answered in M0-T1: `[graph] targets = ["x86_64-pc-windows-msvc"]`, from the tool's own template | M0-T1, M0-T4 |
 | Q12 | Do the real-time tests hold their bounds on a busy CI machine, and does `check.sh` stay under 25 minutes? | Yes | The first CI runs of M5-T2 and M5-T4 |
 | Q13 | How much louder do the two users really get when excited? The model assumes 8 dB | 8 dB | H0b: loud step against normal step |
 | Q14 | Does the hand-off between a starting copy's dial and the smaller ID's redial ever leave two PCs without a link? | No; the duplicate rule settles double dials | M4-T6 tests; H2 steps 7 and 8 |

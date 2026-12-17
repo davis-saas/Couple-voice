@@ -1,0 +1,31 @@
+# Licence and dependency rules. See docs/plan/08-release-and-licensing.md section 2.
+# Format checked against the template of cargo-deny 0.22.3 (`cargo deny init`).
+
+[graph]
+# Only the target that ships. Linux-only and macOS-only dependencies are not checked.
+targets = ["x86_64-pc-windows-msvc"]
+all-features = false
+no-default-features = false
+
+[licenses]
+# Add exceptions only with an entry in docs/plan/09-decisions.md.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-1-Clause",   # assert_no_alloc, tests only (D38)
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "CC0-1.0",
+    "OpenSSL",
+]
+confidence-threshold = 0.8
+exceptions = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+deny = []

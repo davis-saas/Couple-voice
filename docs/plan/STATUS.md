@@ -7,9 +7,9 @@ Status values: `todo`, `in progress`, `done`, `built, not validated (H…)`, `wa
 
 ## Now
 
-- **Next task**: M0-T1.
-- **Waiting for the user**: approval to start building. Nothing has been built yet.
-- **Last updated**: 2026-12-17, plan corrected after an independent review.
+- **Next task**: M0-T2.
+- **Waiting for the user**: nothing.
+- **Last updated**: 2026-12-17, M0-T1 done.
 
 ## Hardware checks and gates
 
@@ -28,7 +28,7 @@ Status values: `todo`, `in progress`, `done`, `built, not validated (H…)`, `wa
 
 | Task | Title | Status | Notes |
 |---|---|---|---|
-| M0-T1 | Workspace, tooling, check script | todo |  |
+| M0-T1 | Workspace, tooling, check script | done | cargo-deny 0.22.3 installed locally; `[graph] targets` form taken from its template |
 | M0-T2 | Front-end skeleton | todo |  |
 | M0-T3 | Tauri shell skeleton | todo |  |
 | M0-T4 | Continuous integration | todo |  |
@@ -115,5 +115,6 @@ One line per finished task or event, newest first.
 
 | Date | Task | What happened |
 |---|---|---|
+| 2026-12-17 | M0-T1 | Workspace with six crates, toolchain 1.97.0, check scripts, deny.toml. `check.sh` passes; `cv-probe --version` prints `cv-probe 0.1.0` |
 | 2026-12-17 | Plan | Two independent cold reads of the plan gave 48 findings; all worked in. The design model had a mistake (loud step not louder); corrected, re-run, verdict limits derived again (D30) |
 | 2026-12-10 | Plan | Detailed plan written. Library APIs verified by three probes; gate design checked in simulation |
