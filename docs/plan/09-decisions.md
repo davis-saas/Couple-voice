@@ -269,6 +269,13 @@ Decision: the counter is reported, nothing more.
 Why: the sentence that promised advice had no rule, no text and no task. `A-LINK-SLOW` already
 covers a slow link at calibration time.
 
+### D41. The front end lints with oxlint, as the Vite template now sets up  (2026-12-17, M0-T2)
+Decision: keep the template's `oxlint`; no ESLint, no Prettier. `typecheck` is `tsc -b`, because
+the root `tsconfig.json` only holds project references and `tsc --noEmit` there checks nothing.
+Playwright runs against a browser given in `PW_CHROMIUM_PATH` when set (cloud sessions; `check.sh`
+sets it when `/opt/pw-browsers/chromium` exists outside CI) and its own download in CI.
+Why: M0-T2 says to use the tooling the template sets up. On 2026-12-17 that is oxlint.
+
 ## Open questions
 
 Each has a default so work is never blocked.
@@ -283,7 +290,7 @@ Each has a default so work is never blocked.
 | Q6 | Exact names of Discord's voice settings | As written in the advice text | H1 step 2 |
 | Q7 | Do games with anti-cheat object to virtual audio devices? | No known problem with VB-CABLE | H1 and H3 |
 | Q8 | Does Wi-Fi between the two PCs keep lag at or under 20 ms? | Yes | H0b |
-| Q9 | Does TypeScript 7 work with the lint and test tools? | Use what the Vite template installs | M0-T2 |
+| Q9 | Does TypeScript 7 work with the lint and test tools? | Answered in M0-T2: yes. TypeScript 7.0.2, oxlint 1.97, Vitest 5.1 and Playwright 1.66 all run | M0-T2 |
 | Q10 | Do the WebView2 processes really exit when the window is destroyed? | Yes | H2 step 5 |
 | Q11 | The exact `targets` setting of cargo-deny 0.22, and the current major versions of the GitHub actions | Read their documentation on the day. cargo-deny part answered in M0-T1: `[graph] targets = ["x86_64-pc-windows-msvc"]`, from the tool's own template | M0-T1, M0-T4 |
 | Q12 | Do the real-time tests hold their bounds on a busy CI machine, and does `check.sh` stay under 25 minutes? | Yes | The first CI runs of M5-T2 and M5-T4 |
