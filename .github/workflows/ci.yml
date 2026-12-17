@@ -34,6 +34,9 @@ jobs:
       - name: Playwright Chromium
         working-directory: app
         run: pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium
+      - name: llvm-rc for the Windows check of the Tauri shell (D42)
+        run: |
+          command -v llvm-rc || { d=$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -n 1); test -x "$d/llvm-rc"; echo "$d" >> "$GITHUB_PATH"; }
       - name: Check
         run: ./scripts/check.sh
       - uses: actions/upload-artifact@v7

@@ -279,7 +279,8 @@ Why: M0-T2 says to use the tooling the template sets up. On 2026-12-17 that is o
 ### D42. The Tauri shell is type-checked for Windows on Linux too  (2026-12-17, M0-T3)
 Decision: `check.sh` runs `cargo clippy -p couple-voice --target x86_64-pc-windows-msvc` after
 the front-end build (the shell embeds `app/dist`).
-Why: architecture section 12 assumed this was impossible. It works: the container has `llvm-rc`,
+Why: architecture section 12 assumed this was impossible. It works: the container has `llvm-rc`
+(the CI runner has it under `/usr/lib/llvm-*/bin`, which the workflow adds to the path),
 and with no `ring` in the shell's dependencies nothing needs the Microsoft tools. The resource
 step prints "GNU compiler is not supported for this target" and skips embedding the icon; that is
 expected here and only the CI build embeds it. It catches Tauri API mistakes minutes before CI.
