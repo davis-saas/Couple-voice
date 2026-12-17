@@ -1,0 +1,79 @@
+# Continuous integration. See docs/plan/02-architecture.md section 11.
+# Action majors checked against their release pages on 2026-12-17.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.28.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - name: cargo-deny
+        run: cargo deny --version || cargo install cargo-deny --locked --version 0.22.3
+      - name: Playwright Chromium
+        working-directory: app
+        run: pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium
+      - name: Check
+        run: ./scripts/check.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ui-screenshots
+          path: app/test-results
+          if-no-files-found: warn
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain; if ($LASTEXITCODE -ne 0) { rustup toolchain install }
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.28.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - name: Tests
+        run: cargo test --workspace --exclude couple-voice
+      - name: cv-probe
+        run: cargo build --release -p cv-probe
+      - name: Installer
+        working-directory: app
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm tauri build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cv-probe
+          path: target/release/cv-probe.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error
